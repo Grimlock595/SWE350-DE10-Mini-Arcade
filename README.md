@@ -33,6 +33,32 @@ ssh root@BOARD_IP
 - The `include/` and `src/` folders can be imported into an Eclipse C project; an Eclipse IDE build has not yet been verified.
 - `make test` exercises the implemented framework, **not** future gameplay logic.
 
-## Milestone submission links (fill in before submitting)
-- Git repository: TODO
-- Screencast: TODO
+## SWE-350 Milestone 2 Submission
+
+**Student:** James Hohn  
+**Course:** SWE-350 Embedded Systems  
+**University:** Grand Canyon University
+
+### GitHub Repository
+
+https://github.com/Grimlock595/SWE350-DE10-Mini-Arcade
+
+### Screencast Demonstration
+
+https://www.loom.com/share/fca13327892349b8bde2527a60453423
+
+### Development Environment
+
+- IDE: Visual Studio Code on macOS
+- Hardware: Terasic DE10-Standard (Cyclone V SoC)
+- Operating System: Angstrom Linux (ARM HPS)
+- Programming Language: C99
+- Compiler: GCC
+- Build System: GNU Make
+
+### Build and Test Instructions
+
+Connect to the DE10-Standard using SSH:
+
+```bash
+ssh root@192.168.7.2
