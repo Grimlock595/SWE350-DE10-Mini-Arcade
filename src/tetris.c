@@ -1,128 +1,198 @@
+
 /*
  * File: tetris.c
- * Project: SWE-350 DE10 Mini Arcade
+ * Project: SWE-350 DE10 Mini Arcade - Release 2
  *
  * Purpose:
- * Terminal-based falling-square prototype using one 4x4 matrix.
+ * Seven Tetromino shapes, clockwise rotation,
+ * real-time gravity, collision detection,
+ * line clearing, scoring, and seven-segment output.
  *
  * Platform:
- * Portable C99, including Linaro GCC 4.9.3 on ARM HPS.
- *
- * Future Features:
- * - Additional Tetromino pieces
- * - Rotation mechanics
- * - Timed falling
- * - VGA output
+ * C99 / POSIX Linux on ARM HPS.
  */
+
+#define _POSIX_C_SOURCE 200809L
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/select.h>
+#include <sys/time.h>
+#include <termios.h>
+#include <time.h>
+#include <unistd.h>
 
 #include "tetris.h"
-
+#include "score_display.h"
 
 /*
- * Square Tetromino
+ * Seven Tetromino shapes.
  *
- * The O-piece occupies four cells inside a 4x4 matrix.
- *
- * 0000
- * 0110
- * 0110
- * 0000
+ * Each shape is represented by a 4x4 matrix.
+ * Rotations are calculated dynamically.
  */
-
 static const unsigned char
-square[TETRIS_PIECE_SIZE][TETRIS_PIECE_SIZE] = {
+shapes[TETRIS_TYPES][4][4] = {
 
-    {0, 0, 0, 0},
-    {0, 1, 1, 0},
-    {0, 1, 1, 0},
-    {0, 0, 0, 0}
+    /* I */
+    {
+        {0, 0, 0, 0},
+        {1, 1, 1, 1},
+        {0, 0, 0, 0},
+        {0, 0, 0, 0}
+    },
 
+    /* O */
+    {
+        {0, 0, 0, 0},
+        {0, 1, 1, 0},
+        {0, 1, 1, 0},
+        {0, 0, 0, 0}
+    },
+
+    /* T */
+    {
+        {0, 1, 0, 0},
+        {1, 1, 1, 0},
+        {0, 0, 0, 0},
+        {0, 0, 0, 0}
+    },
+
+    /* S */
+    {
+        {0, 1, 1, 0},
+        {1, 1, 0, 0},
+        {0, 0, 0, 0},
+        {0, 0, 0, 0}
+    },
+
+    /* Z */
+    {
+        {1, 1, 0, 0},
+        {0, 1, 1, 0},
+        {0, 0, 0, 0},
+        {0, 0, 0, 0}
+    },
+
+    /* J */
+    {
+        {1, 0, 0, 0},
+        {1, 1, 1, 0},
+        {0, 0, 0, 0},
+        {0, 0, 0, 0}
+    },
+
+    /* L */
+    {
+        {0, 0, 1, 0},
+        {1, 1, 1, 0},
+        {0, 0, 0, 0},
+        {0, 0, 0, 0}
+    }
 };
 
+static const char names[] = "IOTSZJL";
 
-/*
- * Function: tetris_is_over
+/**
+ * occupied - Check a shape cell after rotation.
  *
- * Purpose:
- * Determine whether the current Tetris game has ended.
+ * type: Tetromino type.
+ * rot: Rotation state, 0 through 3.
+ * row: Local matrix row.
+ * col: Local matrix column.
  *
- * Parameters:
- * game - Pointer to the TetrisGame structure.
+ * Returns: 1 if occupied, otherwise 0.
+ */
+static int occupied(int type, int rot, int row, int col)
+{
+    int r = row;
+    int c = col;
+    int k;
+
+    // Rotating a square has no visible effect.
+    if (type == TETRIS_O) {
+        rot = 0;
+    }
+
+    // Apply clockwise matrix transformations.
+    for (k = 0; k < (rot & 3); ++k) {
+        int old_r = r;
+
+        r = 3 - c;
+        c = old_r;
+    }
+
+    return shapes[type][r][c] != 0;
+}
+
+/**
+ * tetris_is_over - Check the game's current status.
+ *
+ * game: Current game state.
  *
  * Returns:
- * 1 if the game is over or the pointer is NULL.
- * 0 if the game is active.
+ * 1 if game is over or NULL.
+ * 0 if active.
  */
-
 int tetris_is_over(const TetrisGame *game)
 {
     return game == NULL ||
            (game->flags & TETRIS_FLAG_OVER) != 0U;
 }
 
-
-/*
- * Function: tetris_can_place
+/**
+ * can_place_rot - Validate a rotated shape's position.
  *
- * Purpose:
- * Determine whether the active square piece can occupy
- * a specified location on the game board.
+ * g: Current game state.
+ * x, y: Proposed piece position.
+ * rot: Proposed rotation.
  *
- * Parameters:
- * game - Pointer to the game state.
- * x    - Proposed horizontal position.
- * y    - Proposed vertical position.
- *
- * Returns:
- * 1 if placement is valid.
- * 0 if placement is blocked.
- *
- * Pseudocode:
- * FOR each row in the 4x4 matrix
- *     FOR each column
- *         IF the matrix cell contains part of the piece
- *             Calculate board coordinates
- *             Check board boundaries
- *             Check for existing locked blocks
- *         END IF
- *     END FOR
- * END FOR
- * RETURN valid placement
+ * Returns: 1 if placement is legal.
  */
-
-int tetris_can_place(const TetrisGame *game, int x, int y)
+static int can_place_rot(
+    const TetrisGame *g,
+    int x,
+    int y,
+    int rot
+)
 {
-    int row;
-    int col;
+    int r;
+    int c;
 
-    if (game == NULL) {
+    if (g == NULL ||
+        g->piece_type < 0 ||
+        g->piece_type >= TETRIS_TYPES) {
+
         return 0;
     }
 
-    for (row = 0; row < TETRIS_PIECE_SIZE; ++row) {
-
-        for (col = 0; col < TETRIS_PIECE_SIZE; ++col) {
+    for (r = 0; r < 4; ++r) {
+        for (c = 0; c < 4; ++c) {
 
             int bx;
             int by;
 
-            // Ignore empty cells in the piece matrix.
-            if (!square[row][col]) {
+            // Ignore empty cells in the matrix.
+            if (!occupied(g->piece_type, rot, r, c)) {
                 continue;
             }
 
-            bx = x + col;
-            by = y + row;
+            bx = x + c;
+            by = y + r;
 
-            // Reject coordinates outside the playing field.
-            if (bx < 0 || bx >= TETRIS_WIDTH ||
-                by < 0 || by >= TETRIS_HEIGHT ||
-                game->board[by][bx]) {
+            // Reject movement outside the board.
+            if (bx < 0 ||
+                bx >= TETRIS_WIDTH ||
+                by >= TETRIS_HEIGHT) {
 
+                return 0;
+            }
+
+            // Cells above the board are allowed
+            // while a piece is spawning.
+            if (by >= 0 && g->board[by][bx]) {
                 return 0;
             }
         }
@@ -131,67 +201,234 @@ int tetris_can_place(const TetrisGame *game, int x, int y)
     return 1;
 }
 
+/**
+ * tetris_can_place - Validate active piece placement.
+ *
+ * game: Current game state.
+ * x, y: Proposed position.
+ *
+ * Returns: 1 if placement is legal.
+ */
+int tetris_can_place(
+    const TetrisGame *game,
+    int x,
+    int y
+)
+{
+    return game != NULL &&
+           can_place_rot(game, x, y, game->rotation);
+}
 
-/*
- * Function: tetris_init
+/**
+ * next_random - Update the game's random generator.
  *
- * Purpose:
- * Reset the playing field and initialize the active piece.
+ * g: Writable game state.
  *
- * Parameters:
- * game - Pointer to the game state.
+ * Returns: Pseudorandom unsigned integer.
+ */
+static unsigned int next_random(TetrisGame *g)
+{
+    // Unsigned overflow is defined in C99.
+    g->rng = g->rng * 1664525U + 1013904223U;
+
+    return g->rng;
+}
+
+/**
+ * next_piece - Select a shape using a shuffled bag.
+ *
+ * g: Writable game state.
+ *
+ * Returns: Next Tetromino type.
  *
  * Pseudocode:
- * IF game pointer is valid
- *     Clear the game structure
- *     Position square at top-center
- *     Reset score, lines, and game flags
- * END IF
+ * IF bag empty:
+ *     INSERT all seven piece types
+ *     SHUFFLE bag
+ *
+ * REMOVE next piece from bag
+ * RETURN selected type
  */
+static int next_piece(TetrisGame *g)
+{
+    int i;
 
-void tetris_init(TetrisGame *game)
+    if (g->bag_left == 0) {
+
+        // Refill with one of every Tetromino.
+        for (i = 0; i < TETRIS_TYPES; ++i) {
+            g->bag[i] = (unsigned char)i;
+        }
+
+        // Shuffle the seven pieces.
+        for (i = TETRIS_TYPES - 1; i > 0; --i) {
+
+            int j = (int)(
+                next_random(g) % (unsigned int)(i + 1)
+            );
+
+            unsigned char temp = g->bag[i];
+
+            g->bag[i] = g->bag[j];
+            g->bag[j] = temp;
+        }
+
+        g->bag_left = TETRIS_TYPES;
+    }
+
+    return g->bag[--g->bag_left];
+}
+
+/**
+ * spawn - Spawn the next Tetromino.
+ *
+ * g: Writable game state.
+ *
+ * Sets Game Over if the new shape cannot spawn.
+ */
+static void spawn(TetrisGame *g)
+{
+    // Select a shape from the seven-piece bag.
+    g->piece_type = next_piece(g);
+
+    g->rotation = 0;
+    g->piece_x = TETRIS_WIDTH / 2 - 2;
+    g->piece_y = -1;
+
+    // Detect overlap with existing locked blocks.
+    if (!tetris_can_place(
+            g,
+            g->piece_x,
+            g->piece_y
+        )) {
+
+        g->flags |= TETRIS_FLAG_OVER;
+    }
+}
+
+/**
+ * tetris_init_seed - Initialize with deterministic seed.
+ *
+ * game: Writable game state.
+ * seed: Nonzero seed, with zero replaced by one.
+ */
+void tetris_init_seed(TetrisGame *game, unsigned int seed)
 {
     if (game == NULL) {
         return;
     }
 
-    // Reset the entire game structure.
+    // Clear all fields, including the board.
     memset(game, 0, sizeof(*game));
 
-    // Place the square near the center of the board.
-    game->piece_x = TETRIS_WIDTH / 2 - 2;
+    game->rng = seed ? seed : 1U;
 
-    // Matrix row 1 appears at board row 0.
-    game->piece_y = -1;
+    spawn(game);
 }
 
+/**
+ * tetris_init - Initialize using the current time.
+ *
+ * game: Writable game state.
+ */
+void tetris_init(TetrisGame *game)
+{
+    tetris_init_seed(
+        game,
+        (unsigned int)time(NULL)
+    );
+}
 
-/*
- * Function: tetris_clear_lines
+/**
+ * tetris_move - Move a piece horizontally.
  *
- * Purpose:
- * Remove completed horizontal lines from the game board.
+ * game: Writable game state.
+ * dx: -1 for left or +1 for right.
  *
- * Parameters:
- * game - Pointer to the game state.
+ * Returns: 1 if movement succeeds.
+ */
+int tetris_move(TetrisGame *game, int dx)
+{
+    if (tetris_is_over(game) ||
+        (dx != -1 && dx != 1) ||
+        !tetris_can_place(
+            game,
+            game->piece_x + dx,
+            game->piece_y
+        )) {
+
+        return 0;
+    }
+
+    // Apply legal horizontal movement.
+    game->piece_x += dx;
+
+    return 1;
+}
+
+/**
+ * tetris_rotate - Rotate the active shape clockwise.
  *
- * Returns:
- * Number of lines removed.
+ * game: Writable game state.
+ *
+ * Returns: 1 on successful rotation.
  *
  * Pseudocode:
- * FOR each row from bottom to top
- *     Check whether all cells are occupied
- *     IF row is complete
- *         Increase cleared-line count
- *         Shift all rows above downward
- *         Clear the top row
- *         Recheck the current row
- *     END IF
- * END FOR
- * Update score
- * RETURN number of cleared rows
+ * CALCULATE next rotation
+ * TRY rotation at current position
+ * TRY small horizontal offsets if blocked
+ * ACCEPT first valid placement
+ * OTHERWISE reject rotation
  */
+int tetris_rotate(TetrisGame *game)
+{
+    static const int kicks[] = {
+        0, -1, 1, -2, 2
+    };
 
+    int next;
+    int i;
+
+    if (tetris_is_over(game)) {
+        return 0;
+    }
+
+    // O-piece rotation is visually unchanged.
+    if (game->piece_type == TETRIS_O) {
+        return 1;
+    }
+
+    next = (game->rotation + 1) & 3;
+
+    // Try modest horizontal wall kicks.
+    for (i = 0; i < 5; ++i) {
+
+        if (can_place_rot(
+                game,
+                game->piece_x + kicks[i],
+                game->piece_y,
+                next
+            )) {
+
+            game->piece_x += kicks[i];
+            game->rotation = next;
+
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+/**
+ * tetris_clear_lines - Remove completed board rows.
+ *
+ * game: Writable game state.
+ *
+ * Returns: Number of lines cleared.
+ *
+ * Awards 100 points per completed line.
+ */
 int tetris_clear_lines(TetrisGame *game)
 {
     int y;
@@ -207,11 +444,12 @@ int tetris_clear_lines(TetrisGame *game)
 
         int full = 1;
 
-        // Check every column in the current row.
+        // Check whether the entire row is filled.
         for (x = 0; x < TETRIS_WIDTH; ++x) {
 
             if (!game->board[y][x]) {
                 full = 0;
+                break;
             }
         }
 
@@ -221,7 +459,7 @@ int tetris_clear_lines(TetrisGame *game)
 
         ++cleared;
 
-        // Move rows above the completed row downward.
+        // Shift rows downward after a clear.
         for (above = y; above > 0; --above) {
 
             memcpy(
@@ -231,430 +469,481 @@ int tetris_clear_lines(TetrisGame *game)
             );
         }
 
-        // Clear the newly exposed top row.
+        // Clear the new top row.
         memset(
             game->board[0],
             0,
             sizeof(game->board[0])
         );
 
-        // Recheck this row after shifting.
+        // Examine this row again after shifting.
         ++y;
     }
 
-    // Update total completed lines.
     game->lines += (unsigned int)cleared;
 
-    // Award 100 points for each completed line.
     game->score += (unsigned int)cleared * 100U;
 
     return cleared;
 }
 
-
-/*
- * Function: tetris_lock
+/**
+ * lock_piece - Lock the active Tetromino into the board.
  *
- * Purpose:
- * Lock the active square into the playing field and
- * create the next square piece.
- *
- * Parameters:
- * game - Pointer to the current game.
+ * g: Writable game state.
  *
  * Pseudocode:
- * FOR each occupied cell in the active square
- *     Copy the cell into the playing field
- * END FOR
- * Increase locked-piece counter
- * Check for completed rows
- * Spawn the next square
- * IF new square cannot spawn
- *     Set the game-over flag
- * END IF
+ * COPY active piece into locked board
+ * DETECT any blocks above the board
+ * INCREMENT locked piece count
+ * CLEAR completed rows
+ * IF overflow:
+ *     SET Game Over
+ * ELSE:
+ *     SPAWN next piece
  */
-
-static void tetris_lock(TetrisGame *game)
+static void lock_piece(TetrisGame *g)
 {
-    int row;
-    int col;
+    int r;
+    int c;
+    int overflow = 0;
 
-    for (row = 0; row < TETRIS_PIECE_SIZE; ++row) {
+    for (r = 0; r < 4; ++r) {
+        for (c = 0; c < 4; ++c) {
 
-        for (col = 0; col < TETRIS_PIECE_SIZE; ++col) {
+            int x;
+            int y;
 
-            if (square[row][col]) {
+            if (!occupied(
+                    g->piece_type,
+                    g->rotation,
+                    r,
+                    c
+                )) {
+                continue;
+            }
 
-                game->board
-                    [game->piece_y + row]
-                    [game->piece_x + col] = 1U;
+            x = g->piece_x + c;
+            y = g->piece_y + r;
+
+            // A locked block above the board
+            // causes Game Over.
+            if (y < 0) {
+
+                overflow = 1;
+
+            } else {
+
+                g->board[y][x] =
+                    (unsigned char)(g->piece_type + 1);
             }
         }
     }
 
-    // Record the newly locked piece.
-    ++game->pieces_locked;
+    ++g->pieces_locked;
 
-    // Remove any completed horizontal lines.
-    tetris_clear_lines(game);
+    // Clear rows and update the score.
+    tetris_clear_lines(g);
 
-    // Spawn a new square at the top.
-    game->piece_x = TETRIS_WIDTH / 2 - 2;
-    game->piece_y = -1;
+    if (overflow) {
 
-    // End the game if the new square cannot spawn.
-    if (!tetris_can_place(
-            game,
-            game->piece_x,
-            game->piece_y)) {
+        g->flags |= TETRIS_FLAG_OVER;
 
-        game->flags |= TETRIS_FLAG_OVER;
+    } else {
+
+        spawn(g);
     }
 }
 
-
-/*
- * Function: tetris_move
+/**
+ * tetris_tick - Apply one gravity update.
  *
- * Purpose:
- * Move the active square horizontally.
- *
- * Parameters:
- * game - Pointer to the game state.
- * dx   - Horizontal movement (-1 or +1).
+ * game: Writable game state.
  *
  * Returns:
- * 1 if movement succeeds.
- * 0 if movement is blocked.
+ * 1 if the active piece moved downward.
+ * 0 if it locked or the game ended.
  */
-
-int tetris_move(TetrisGame *game, int dx)
-{
-    if (tetris_is_over(game) ||
-        (dx != -1 && dx != 1)) {
-
-        return 0;
-    }
-
-    // Check whether the proposed movement is valid.
-    if (!tetris_can_place(
-            game,
-            game->piece_x + dx,
-            game->piece_y)) {
-
-        return 0;
-    }
-
-    // Apply movement.
-    game->piece_x += dx;
-
-    return 1;
-}
-
-
-/*
- * Function: tetris_tick
- *
- * Purpose:
- * Advance the active square down one row.
- *
- * Parameters:
- * game - Pointer to the game state.
- *
- * Returns:
- * 1 if the piece moved downward.
- * 0 if the piece locked or the game ended.
- */
-
 int tetris_tick(TetrisGame *game)
 {
     if (tetris_is_over(game)) {
         return 0;
     }
 
-    // Attempt to move down one row.
+    // Try descending by one cell.
     if (tetris_can_place(
             game,
             game->piece_x,
-            game->piece_y + 1)) {
+            game->piece_y + 1
+        )) {
 
         ++game->piece_y;
-
         return 1;
     }
 
-    // Lock the piece if it cannot fall farther.
-    tetris_lock(game);
+    // Lock the piece when downward movement is blocked.
+    lock_piece(game);
 
     return 0;
 }
 
-
-/*
- * Function: tetris_hard_drop
+/**
+ * tetris_hard_drop - Drop the active piece immediately.
  *
- * Purpose:
- * Move the active square downward until it locks.
- *
- * Parameters:
- * game - Pointer to the game state.
+ * game: Writable game state.
  */
-
 void tetris_hard_drop(TetrisGame *game)
 {
     if (tetris_is_over(game)) {
         return;
     }
 
-    // Continue falling until the piece reaches an obstacle.
+    // Continue descending until the piece locks.
     while (tetris_tick(game)) {
-
-        // Descend until the next tick locks the square.
+        // Descent is handled by tetris_tick().
     }
 }
 
-
-/*
- * Function: tetris_render
+/**
+ * tetris_render - Display the board and active shape.
  *
- * Purpose:
- * Display the playing field, active piece, and score.
+ * game: Current game state.
  *
- * Parameters:
- * game - Pointer to the game state.
+ * Board:
+ * '#' = locked block
+ * 'O' = active Tetromino block
+ * '.' = empty cell
  */
-
 void tetris_render(const TetrisGame *game)
 {
-    int y;
     int x;
-    int row;
-    int col;
+    int y;
+    int r;
+    int c;
 
     if (game == NULL) {
         return;
     }
 
-    // Clear the terminal before redrawing.
+    // Clear terminal before rendering.
     printf("\033[H\033[J");
 
-    puts("=== TETRIS SQUARE PROTOTYPE ===");
+    puts("=== TETRIS - RELEASE 2 ===");
 
     printf(
-        "Score: %u  Lines: %u  Locked: %u\n",
+        "Score: %u   Lines: %u   Locked: %u   Piece: %c\n",
         game->score,
         game->lines,
-        game->pieces_locked
+        game->pieces_locked,
+        names[game->piece_type]
     );
 
     puts("+----------+");
 
+    // Draw all twenty board rows.
     for (y = 0; y < TETRIS_HEIGHT; ++y) {
 
-        char line[TETRIS_WIDTH + 1];
+        char row[TETRIS_WIDTH + 1];
 
-        // Draw locked blocks.
+        // Draw existing locked pieces.
         for (x = 0; x < TETRIS_WIDTH; ++x) {
 
-            line[x] = game->board[y][x] ? '#' : '.';
+            row[x] = game->board[y][x] ? '#' : '.';
         }
 
-        line[TETRIS_WIDTH] = '\0';
-
-        // Draw the active square over the playing field.
+        // Overlay the current moving piece.
         if (!tetris_is_over(game)) {
 
-            for (row = 0; row < TETRIS_PIECE_SIZE; ++row) {
+            for (r = 0; r < 4; ++r) {
+                for (c = 0; c < 4; ++c) {
 
-                for (col = 0; col < TETRIS_PIECE_SIZE; ++col) {
+                    if (occupied(
+                            game->piece_type,
+                            game->rotation,
+                            r,
+                            c
+                        ) &&
+                        game->piece_y + r == y) {
 
-                    if (square[row][col] &&
-                        game->piece_y + row == y) {
+                        int bx = game->piece_x + c;
 
-                        line[game->piece_x + col] = 'O';
+                        if (bx >= 0 && bx < TETRIS_WIDTH) {
+                            row[bx] = 'O';
+                        }
                     }
                 }
             }
         }
 
-        printf("|%s|\n", line);
+        row[TETRIS_WIDTH] = '\0';
+
+        printf("|%s|\n", row);
     }
 
     puts("+----------+");
 
     puts("A/D: Move left/right");
-    puts("W: Rotate(rotation deferred)");
-    puts("S/Enter/Any other key: Fall one row");
+    puts("W: Rotate clockwise");
+    puts("S: Soft drop");
     puts("Space: Hard drop");
-    puts("R: Restart | Q: Return to menu");
-    puts("The Shape will fall with every move");
+    puts("R: Restart | Q: Arcade menu");
+    puts("Gravity is automatic. No Enter required.");
 
     if (tetris_is_over(game)) {
-
-        puts("GAME OVER - R to restart, Q/Enter for menu");
+        puts("GAME OVER - press R to restart or Q for menu.");
     }
+
+    fflush(stdout);
 }
 
+/**
+ * now_ms - Read monotonic elapsed time in milliseconds.
+ *
+ * Returns: Milliseconds on the monotonic clock.
+ */
+static long long now_ms(void)
+{
+    struct timespec ts;
 
-/*
- * Function: tetris_start
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+
+    return (long long)ts.tv_sec * 1000LL +
+           ts.tv_nsec / 1000000LL;
+}
+
+/**
+ * read_key - Read a keyboard character without Enter.
  *
- * Purpose:
- * Run the interactive Tetris prototype.
+ * timeout_ms: Maximum waiting time.
  *
- * Every gameplay command advances gravity by one row.
+ * Returns:
+ * Character code if input received.
+ * -1 if timeout or interrupted.
+ * -2 if EOF or input error.
+ */
+static int read_key(int timeout_ms)
+{
+    fd_set fds;
+    struct timeval tv;
+    unsigned char key;
+    int result;
+
+    FD_ZERO(&fds);
+    FD_SET(STDIN_FILENO, &fds);
+
+    tv.tv_sec = timeout_ms / 1000;
+    tv.tv_usec = (timeout_ms % 1000) * 1000;
+
+    // Wait for input or the timeout.
+    result = select(
+        STDIN_FILENO + 1,
+        &fds,
+        NULL,
+        NULL,
+        &tv
+    );
+
+    if (result == 0 ||
+        (result < 0 && errno == EINTR)) {
+        return -1;
+    }
+
+    if (result < 0 ||
+        read(STDIN_FILENO, &key, 1) != 1) {
+        return -2;
+    }
+
+    return tolower((unsigned char)key);
+}
+
+/**
+ * tetris_start - Run the real-time Tetris game.
  *
  * Pseudocode:
- * INITIALIZE Tetris game
- * REPEAT
- *     DISPLAY board and score
- *     READ keyboard input
- *     IF quit command
- *         RETURN to main menu
- *     ELSE IF restart command
- *         RESET game
- *     ELSE IF game over
- *         WAIT for restart or quit
- *     ELSE
- *         PROCESS horizontal movement or rotation
- *         IF hard drop requested
- *             DROP piece to bottom
- *         ELSE
- *             MOVE active piece downward one row
- *         END IF
- *     END IF
- * UNTIL player quits
+ *
+ * SAVE terminal settings
+ * ENABLE immediate keyboard input
+ * INITIALIZE Tetris
+ * ACTIVATE seven-segment display
+ * SCHEDULE first gravity tick
+ *
+ * WHILE running:
+ *     READ keyboard with timeout
+ *
+ *     IF A/D:
+ *         MOVE piece horizontally
+ *     IF W:
+ *         ROTATE piece
+ *     IF S:
+ *         SOFT DROP
+ *     IF SPACE:
+ *         HARD DROP
+ *     IF R:
+ *         RESTART and reset physical score
+ *     IF Q:
+ *         EXIT
+ *
+ *     IF gravity deadline reached:
+ *         ADVANCE piece downward
+ *
+ *     UPDATE physical score display
+ *     RENDER changes
+ *
+ * DEACTIVATE seven-segment display
+ * RESTORE terminal settings
  */
-
 void tetris_start(void)
 {
     TetrisGame game;
 
-    char line[64];
+    struct termios saved;
+    struct termios raw;
 
+    long long deadline;
+
+    int running = 1;
+
+    // Require an interactive terminal.
+    if (!isatty(STDIN_FILENO) ||
+        tcgetattr(STDIN_FILENO, &saved) != 0) {
+
+        puts("Tetris requires an interactive terminal.");
+        return;
+    }
+
+    raw = saved;
+
+    // Disable canonical input and keyboard echo.
+    raw.c_lflag &= (tcflag_t)~(ICANON | ECHO);
+
+    raw.c_cc[VMIN] = 0;
+    raw.c_cc[VTIME] = 0;
+
+    if (tcsetattr(STDIN_FILENO, TCSANOW, &raw) != 0) {
+
+        perror("Tetris terminal setup failed");
+        return;
+    }
+
+    // Activate HEX hardware only while Tetris is playing.
+    if (!score_display_start()) {
+        fprintf(
+            stderr,
+            "Tetris HEX display unavailable; "
+            "terminal game continues.\n"
+        );
+    }
+
+    // Initialize the game and falling clock.
     tetris_init(&game);
 
-    for (;;) {
+    // Every new game starts with score zero.
+    score_display_show(game.score);
 
-        int ch;
-        int c;
-        int complete = 0;
+    deadline = now_ms() + TETRIS_FALL_MS;
 
-        // Display the current game board.
-        tetris_render(&game);
+    tetris_render(&game);
 
-        fputs("Move> ", stdout);
-        fflush(stdout);
+    while (running) {
 
-        // Read keyboard input.
-        if (fgets(line, sizeof(line), stdin) == NULL) {
-            return;
+        long long remaining = deadline - now_ms();
+
+        int key;
+        int changed = 0;
+
+        // Poll regularly so input stays responsive.
+        if (remaining < 0) {
+            remaining = 0;
         }
 
-        // Check whether the input contains a newline.
-        for (c = 0; line[c] != '\0'; ++c) {
+        if (remaining > 100) {
+            remaining = 100;
+        }
 
-            if (line[c] == '\n') {
-                complete = 1;
+        key = read_key((int)remaining);
+
+        // Quit on Q or terminal disconnection.
+        if (key == 'q' || key == -2) {
+            running = 0;
+            break;
+        }
+
+        if (key == 'r') {
+
+            // Start a new game.
+            tetris_init(&game);
+
+            // Reset the physical score to zero.
+            score_display_show(game.score);
+
+            changed = 1;
+            deadline = now_ms() + TETRIS_FALL_MS;
+
+        } else if (!tetris_is_over(&game)) {
+
+            // Process gameplay controls.
+            switch (key) {
+
+                case 'a':
+                    changed = tetris_move(&game, -1);
+                    break;
+
+                case 'd':
+                    changed = tetris_move(&game, 1);
+                    break;
+
+                case 'w':
+                    changed = tetris_rotate(&game);
+                    break;
+
+                case 's':
+                    (void)tetris_tick(&game);
+                    changed = 1;
+                    break;
+
+                case ' ':
+                    tetris_hard_drop(&game);
+                    changed = 1;
+                    break;
+
+                default:
+                    break;
             }
         }
 
-        // Reject oversized commands.
-        if (!complete && !feof(stdin)) {
+        // Apply gravity independently of keyboard input.
+        if (!tetris_is_over(&game) &&
+            now_ms() >= deadline) {
 
-            int extra;
+            (void)tetris_tick(&game);
 
-            do {
-                extra = getchar();
-            } while (extra != '\n' && extra != EOF);
+            changed = 1;
 
-            puts("Command too long.");
+            deadline += TETRIS_FALL_MS;
 
-            continue;
+            // Avoid rapid catch-up frames after delays.
+            if (deadline < now_ms()) {
+                deadline = now_ms() + TETRIS_FALL_MS;
+            }
         }
 
-        ch = tolower((unsigned char)line[0]);
+        // Redraw only after the game changes.
+        if (changed) {
 
-        // Quit to main menu.
-        if (ch == 'q' ||
-            (tetris_is_over(&game) && ch == '\n')) {
+            // Send the current score to the physical displays.
+            score_display_show(game.score);
 
-            return;
+            tetris_render(&game);
         }
-
-        // Restart game without advancing gravity.
-        if (ch == 'r') {
-
-            tetris_init(&game);
-
-            continue;
-        }
-
-        // Ignore gameplay commands after game over.
-        if (tetris_is_over(&game)) {
-            continue;
-        }
-
-        /*
-         * Process player input.
-         *
-         * Every gameplay command advances gravity.
-         * Movement occurs before the automatic fall.
-         */
-
-        switch (ch) {
-
-            case 'a':
-
-                // Move left.
-                tetris_move(&game, -1);
-                break;
-
-            case 'd':
-
-                // Move right.
-                tetris_move(&game, 1);
-                break;
-
-            case 'w':
-
-                // Rotation is deferred for the square piece.
-                puts("Square rotation has no visible effect.");
-                break;
-
-            case ' ':
-
-                // Hard drop locks the square immediately.
-                tetris_hard_drop(&game);
-
-                // Do not apply an extra gravity tick.
-                continue;
-
-            case 's':
-
-                // Downward movement handled by gravity.
-                break;
-
-            case '\n':
-
-                // Empty input advances gravity.
-                break;
-
-            default:
-
-                // Any other key also advances gravity.
-                puts("Gravity advances one row.");
-                break;
-        }
-
-        /*
-         * Apply gravity after every gameplay command.
-         *
-         * If movement downward is blocked,
-         * tetris_tick() locks the current square
-         * and spawns the next piece.
-         */
-
-        tetris_tick(&game);
     }
+
+    // Blank HEX0-HEX5 and release hardware.
+    score_display_stop();
+
+    // Restore normal terminal behavior.
+    (void)tcsetattr(
+        STDIN_FILENO,
+        TCSANOW,
+        &saved
+    );
 }

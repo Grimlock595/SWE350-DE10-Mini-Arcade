@@ -1,17 +1,29 @@
+
 /*
  * File: circle_runner.c
- * Project: DE10 Mini Arcade - SWE-350 Milestone 2, Phase 2
- * Purpose: Turn-based terminal runner; no FPGA registers required.
+ * Project: DE10 Mini Arcade - SWE-350 Milestone 2, Release 2
+ * Purpose: Real-time runner with 4+3 jumps, six-tick descents,
+ *          and at least eight clear columns between ALL hazard groups.
  */
 
+#define _POSIX_C_SOURCE 200809L
+
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
+#include <sys/select.h>
+#include <sys/time.h>
+#include <termios.h>
 #include <time.h>
+#include <unistd.h>
+
 #include "circle_runner.h"
+#include "score_display.h"
 
 /**
- * circle_runner_is_alive - Return 1 while a valid game is still active.
- * game: Pointer to current game; NULL is considered inactive.
+ * circle_runner_is_alive - Check the current game state.
+ * game: Pointer to game state.
+ * Returns: 1 if alive, otherwise 0.
  */
 int circle_runner_is_alive(const CircleRunner *game)
 {
@@ -19,9 +31,9 @@ int circle_runner_is_alive(const CircleRunner *game)
 }
 
 /**
- * circle_runner_init - Reset all game state using a deterministic seed.
- * game: Pointer to writable game state; NULL is ignored.
- * seed: Nonzero pseudorandom seed (zero is replaced with one).
+ * circle_runner_init - Initialize or reset the game.
+ * game: Writable game state.
+ * seed: Random seed, with zero replaced by one.
  */
 void circle_runner_init(CircleRunner *game, unsigned int seed)
 {
@@ -31,9 +43,10 @@ void circle_runner_init(CircleRunner *game, unsigned int seed)
         return;
     }
 
-    // Start with a safe stretch to allow the player to learn the controls.
+    // Start with safe terrain and no obstacles.
     for (i = 0; i < CR_WIDTH; ++i) {
         game->terrain[i] = '.';
+        game->obstacle_heights[i] = 0U;
     }
 
     game->terrain[CR_WIDTH] = '\0';
@@ -41,215 +54,591 @@ void circle_runner_init(CircleRunner *game, unsigned int seed)
     game->turns = 0U;
     game->rng_state = seed ? seed : 1U;
     game->flags = CR_FLAG_ALIVE;
-    game->airborne_ticks = 0;
-    game->hazard_cooldown = CR_MIN_HAZARD_SPACING;
+
+    // Reset player physics.
+    game->height = 0;
+    game->vertical_velocity = 0;
+    game->jumps_used = 0;
+    game->fall_start_height = 0;
+    game->fall_ticks_remaining = 0;
+
+    // Reset obstacle generation.
+    game->hazard_cooldown = CR_GROUP_SPACING;
+    game->run_remaining = 0;
+    game->run_tile = '.';
+    game->run_height = 0U;
 }
 
 /**
- * cr_next_tile - Produce a ground, obstacle, or gap tile.
- * game: Valid writable game pointer.
- * Returns: Character representing the next column.
+ * cr_random - Generate a deterministic pseudorandom number.
+ * game: Valid writable game state.
+ * Returns: Unsigned pseudorandom value.
  */
-static char cr_next_tile(CircleRunner *game)
+static unsigned int cr_random(CircleRunner *game)
+{
+    // Unsigned overflow is defined in C99.
+    game->rng_state =
+        game->rng_state * 1664525U + 1013904223U;
+
+    return game->rng_state >> 16;
+}
+
+/**
+ * cr_next_tile - Generate one terrain column.
+ * game: Writable game state.
+ * height: Receives the obstacle height.
+ * Returns: '.', ' ', '*' or '#'.
+ *
+ * Pseudocode:
+ *
+ * IF a hazard group is active:
+ *     GENERATE its next column
+ *
+ * ELSE IF the spacing cooldown is active:
+ *     GENERATE one clear ground column
+ *
+ * ELSE:
+ *     RANDOMLY select a new hazard group
+ *     GENERATE its first column
+ *     SET cooldown to eight clear columns
+ *
+ * The cooldown begins only after the complete group
+ * has been generated.
+ */
+static char cr_next_tile(CircleRunner *game,
+                         unsigned char *height)
 {
     unsigned int choice;
+    int width = 1;
 
-    // Use unsigned arithmetic so overflow is defined by C99.
-    game->rng_state = game->rng_state * 1664525U + 1013904223U;
-    choice = (game->rng_state >> 16) % 10U;
+    char tile = '.';
+    unsigned char obstacle = 0U;
 
+    *height = 0U;
+
+    // Continue generating the current obstacle group.
+    if (game->run_remaining > 0) {
+
+        --game->run_remaining;
+
+        // Adjacent common stacks may have different heights.
+        if (game->run_tile == '#') {
+            game->run_height = (unsigned char)(
+                CR_COMMON_STACK_MIN_HEIGHT +
+                cr_random(game) % 2U
+            );
+        }
+
+        *height = game->run_height;
+
+        return game->run_tile;
+    }
+
+    // Enforce eight safe columns between obstacle groups.
     if (game->hazard_cooldown > 0) {
+
         --game->hazard_cooldown;
+
         return '.';
     }
 
-    if (choice == 0U || choice == 1U) {
-        game->hazard_cooldown = CR_MIN_HAZARD_SPACING;
-        return choice == 0U ? '#' : ' ';
+    // Randomly choose what to generate next.
+    choice = cr_random(game) % 12U;
+
+    if (choice <= 2U) {
+
+        // Pits have a width of two, three, or four.
+        tile = ' ';
+
+        width = CR_PIT_MIN_WIDTH +
+            (int)(
+                cr_random(game) %
+                (unsigned int)(
+                    CR_PIT_MAX_WIDTH -
+                    CR_PIT_MIN_WIDTH + 1
+                )
+            );
+
+    } else if (choice <= 5U) {
+
+        // Bush groups contain one to three bushes.
+        tile = '*';
+        obstacle = 1U;
+
+        width = CR_BUSH_MIN_WIDTH +
+            (int)(
+                cr_random(game) %
+                (unsigned int)(
+                    CR_BUSH_MAX_WIDTH -
+                    CR_BUSH_MIN_WIDTH + 1
+                )
+            );
+
+    } else if (choice == 6U) {
+
+        // Tall stacks consist of one four-high column.
+        tile = '#';
+        obstacle = CR_TALL_STACK_HEIGHT;
+
+    } else if (choice <= 9U) {
+
+        // Common stacks form groups of one to three columns.
+        // Each column can be two or three blocks high.
+        tile = '#';
+
+        width = CR_STACK_MIN_WIDTH +
+            (int)(
+                cr_random(game) %
+                (unsigned int)(
+                    CR_STACK_MAX_WIDTH -
+                    CR_STACK_MIN_WIDTH + 1
+                )
+            );
+
+        obstacle = (unsigned char)(
+            CR_COMMON_STACK_MIN_HEIGHT +
+            cr_random(game) % 2U
+        );
+
+    } else {
+
+        // Extra ground can make gaps longer than eight.
+        return '.';
     }
 
-    return '.';
+    // Save this group's state.
+    game->run_tile = tile;
+    game->run_height = obstacle;
+    game->run_remaining = width - 1;
+
+    // The next group must wait for eight clear columns.
+    game->hazard_cooldown = CR_GROUP_SPACING;
+
+    *height = obstacle;
+
+    return tile;
 }
 
 /**
- * circle_runner_step - Advance exactly one turn with optional jump input.
- * game: Writable state; NULL or finished games are ignored.
- * jump: Nonzero starts a jump if the player is grounded.
- * Rules: Shift terrain left, append a generated tile, check the player
- *        column, then consume one airborne tick. Each safe turn scores 10.
+ * circle_runner_step - Advance the game by one tick.
+ * game: Writable game state.
+ * jump: Nonzero requests the first or second jump.
+ *
+ * Pseudocode:
+ *
+ * IF an available jump is requested:
+ *     ADD four or three rows to player height
+ *     RESET the six-tick falling timer
+ *
+ * ELSE IF airborne:
+ *     UPDATE descent over six ticks
+ *
+ * MOVE terrain left
+ * GENERATE a new terrain column
+ * CHECK obstacles and pits
+ *
+ * IF player survives:
+ *     INCREASE score by ten
+ *
+ * IF player safely lands:
+ *     RESTORE both jumps
  */
 void circle_runner_step(CircleRunner *game, int jump)
 {
     int i;
+    int jumped = 0;
+    int obstacle_height;
 
     if (!circle_runner_is_alive(game)) {
         return;
     }
 
-    // Jump lasts three turns and cannot be refreshed in midair.
-    if (jump && game->airborne_ticks == 0) {
-        game->airborne_ticks = CR_JUMP_TICKS;
+    // Process a first jump or double jump.
+    if (jump &&
+        game->jumps_used < CR_MAX_JUMPS &&
+        (game->jumps_used == 0 || game->height > 0)) {
+
+        game->height +=
+            game->jumps_used == 0
+            ? CR_FIRST_JUMP
+            : CR_SECOND_JUMP;
+
+        if (game->height > CR_MAX_HEIGHT) {
+            game->height = CR_MAX_HEIGHT;
+        }
+
+        ++game->jumps_used;
+
+        // Every jump begins a fresh six-tick descent.
+        game->fall_start_height = game->height;
+        game->fall_ticks_remaining = CR_FALL_TICKS;
+
+        jumped = 1;
     }
 
-    // Move the terrain toward the player.
+    // Descend proportionally over exactly six ticks.
+    if (!jumped && game->height > 0) {
+
+        if (game->fall_ticks_remaining > 0) {
+            --game->fall_ticks_remaining;
+        }
+
+        game->height =
+            (
+                game->fall_start_height *
+                game->fall_ticks_remaining +
+                CR_FALL_TICKS - 1
+            ) / CR_FALL_TICKS;
+
+        if (game->fall_ticks_remaining == 0) {
+            game->height = 0;
+        }
+    }
+
+    game->vertical_velocity =
+        game->height > 0 ? -1 : 0;
+
+    // Shift terrain left while preserving obstacle heights.
     for (i = 0; i < CR_WIDTH - 1; ++i) {
+
         game->terrain[i] = game->terrain[i + 1];
+
+        game->obstacle_heights[i] =
+            game->obstacle_heights[i + 1];
     }
 
-    game->terrain[CR_WIDTH - 1] = cr_next_tile(game);
+    // Generate the next rightmost column.
+    game->terrain[CR_WIDTH - 1] =
+        cr_next_tile(
+            game,
+            &game->obstacle_heights[CR_WIDTH - 1]
+        );
 
     ++game->turns;
 
-    // Both obstacles and gaps are lethal when the player is on the ground.
-    if (game->terrain[CR_PLAYER_X] != '.' &&
-        game->airborne_ticks == 0) {
+    // Check the terrain at the player's current column.
+    obstacle_height =
+        (int)game->obstacle_heights[CR_PLAYER_X];
+
+    if (
+        (obstacle_height > 0 &&
+         game->height <= obstacle_height) ||
+
+        (game->terrain[CR_PLAYER_X] == ' ' &&
+         game->height == 0)
+    ) {
+
+        // Touching or landing on an obstacle is fatal.
         game->flags &= ~CR_FLAG_ALIVE;
-    } else {
-        game->score += 10U;
+        return;
     }
 
-    if (game->airborne_ticks > 0) {
-        --game->airborne_ticks;
+    // Award ten points for each successfully survived tick.
+    game->score += 10U;
+
+    // Landing safely restores both jumps.
+    if (game->height == 0 &&
+        game->terrain[CR_PLAYER_X] == '.') {
+
+        game->jumps_used = 0;
+        game->fall_start_height = 0;
+        game->fall_ticks_remaining = 0;
     }
 }
 
 /**
- * circle_runner_render - Print the current terrain and player location.
- * game: Pointer to a game state; NULL is ignored.
+ * circle_runner_render - Draw the current game in the terminal.
+ * game: Pointer to game state.
  */
 void circle_runner_render(const CircleRunner *game)
 {
-    char sky[CR_WIDTH + 1];
-    int i;
+    char line[CR_WIDTH + 1];
+    int row;
+    int col;
 
     if (game == NULL) {
         return;
     }
 
-    for (i = 0; i < CR_WIDTH; ++i) {
-        sky[i] = ' ';
+    // Clear the display.
+    printf("\033[H\033[J");
+
+    puts("=== DINO RUNNER - RELEASE 2 ===");
+
+    printf(
+        "Score: %u   Tick: %u   Height: %d   Jumps: %d/%d\n\n",
+        game->score,
+        game->turns,
+        game->height,
+        game->jumps_used,
+        CR_MAX_JUMPS
+    );
+
+    // Draw the sky and obstacle stacks.
+    for (row = CR_MAX_HEIGHT; row >= 1; --row) {
+
+        for (col = 0; col < CR_WIDTH; ++col) {
+
+            line[col] =
+                (int)game->obstacle_heights[col] >= row
+                ? game->terrain[col]
+                : ' ';
+        }
+
+        if (game->height == row) {
+            line[CR_PLAYER_X] = 'O';
+        }
+
+        line[CR_WIDTH] = '\0';
+        puts(line);
     }
 
-    sky[CR_WIDTH] = '\0';
+    // Render ground and empty pits.
+    for (col = 0; col < CR_WIDTH; ++col) {
 
-    // Draw player above hazards when airborne.
-    if (game->airborne_ticks > 0) {
-        sky[CR_PLAYER_X] = 'O';
+        line[col] =
+            game->terrain[col] == ' '
+            ? ' '
+            : '.';
     }
 
-    printf("\n=== CIRCLE RUNNER ===  Score: %u  Turn: %u\n",
-           game->score, game->turns);
+    if (game->height == 0) {
+        line[CR_PLAYER_X] = 'O';
+    }
 
-    puts(sky);
+    line[CR_WIDTH] = '\0';
+    puts(line);
 
-    sky[CR_PLAYER_X] = game->airborne_ticks > 0 ? ' ' : 'O';
-
-    puts(sky);
-    puts(game->terrain);
-
-    puts("Legend: # obstacle, space gap, . ground, O player");
-    puts("Controls: J + Enter jump, Enter advance, Q + Enter menu");
+    puts("------------------------------------");
+    puts("J: jump / double jump   Q: arcade menu");
+    puts("#: 2-4 high stacks   *: bushes   gaps: pits");
+    puts("At least 8 clear ground columns between EVERY group.");
 
     if (!circle_runner_is_alive(game)) {
-        puts("GAME OVER - collision with obstacle or gap.");
+        puts("GAME OVER! R + Enter: restart; Enter/Q: menu");
     }
+
+    fflush(stdout);
 }
 
 /**
- * circle_runner_start - Run interactive gameplay until quit or EOF.
+ * cr_now_ms - Read the current time in milliseconds.
+ * Returns: Current wall-clock time.
+ */
+static long long cr_now_ms(void)
+{
+    struct timeval tv;
+
+    gettimeofday(&tv, NULL);
+
+    return (long long)tv.tv_sec * 1000LL +
+           tv.tv_usec / 1000;
+}
+
+/**
+ * cr_read_key - Wait for one keypress or timeout.
+ * timeout_ms: Maximum time to wait.
+ *
+ * Returns:
+ * Character code on success.
+ * -1 on timeout or interrupted wait.
+ * -2 on error or EOF.
+ */
+static int cr_read_key(int timeout_ms)
+{
+    fd_set fds;
+    struct timeval tv;
+    unsigned char c;
+    int ready;
+
+    FD_ZERO(&fds);
+    FD_SET(STDIN_FILENO, &fds);
+
+    tv.tv_sec = timeout_ms / 1000;
+    tv.tv_usec = (timeout_ms % 1000) * 1000;
+
+    ready = select(
+        STDIN_FILENO + 1,
+        &fds,
+        NULL,
+        NULL,
+        &tv
+    );
+
+    if (ready == 0 ||
+        (ready < 0 && errno == EINTR)) {
+        return -1;
+    }
+
+    if (ready < 0 ||
+        read(STDIN_FILENO, &c, 1) != 1) {
+        return -2;
+    }
+
+    return tolower((unsigned char)c);
+}
+
+/**
+ * circle_runner_start - Run the real-time terminal game.
  *
  * Pseudocode:
- * INITIALIZE game state
- * REPEAT
+ *
+ * SAVE terminal settings
+ * ENABLE immediate keyboard input
+ * INITIALIZE game
+ * ACTIVATE seven-segment display
+ *
+ * WHILE player is alive:
+ *     COLLECT inputs until the next update
+ *     QUEUE up to two jump requests
+ *     EXIT if Q is pressed
+ *     ADVANCE simulation
+ *     UPDATE physical score display
  *     RENDER game
- *     READ player input
- *     IF game over:
- *         OFFER restart or return to menu
- *     ELSE IF quit:
- *         RETURN to menu
- *     ELSE:
- *         ADVANCE game state
- * UNTIL game ends or player quits
+ *
+ * RESTORE terminal settings
+ * OFFER restart or return to menu
+ * DEACTIVATE seven-segment display on exit
  */
 void circle_runner_start(void)
 {
     CircleRunner game;
-    char input[64];
-    int ch;
-    int jump;
+    struct termios saved;
+    struct termios raw;
 
-    circle_runner_init(&game, (unsigned int)time(NULL));
+    char answer[32];
 
-    puts("\n[Circle Runner] Turn-based first playable release.");
+    int key;
+    int queued_jumps;
+
+    long long deadline;
+    long long remaining;
+
+    if (!isatty(STDIN_FILENO) ||
+        tcgetattr(STDIN_FILENO, &saved) != 0) {
+
+        puts("Dino Runner requires an interactive terminal.");
+        return;
+    }
+
+    raw = saved;
+
+    // Disable canonical input and keyboard echo.
+    raw.c_lflag &= (tcflag_t)~(ICANON | ECHO);
+
+    raw.c_cc[VMIN] = 0;
+    raw.c_cc[VTIME] = 0;
+
+    if (tcsetattr(STDIN_FILENO, TCSANOW, &raw) != 0) {
+        perror("Failed to configure terminal");
+        return;
+    }
+
+    // Start the HEX driver for Dino Runner only.
+    if (!score_display_start()) {
+        fprintf(
+            stderr,
+            "Dino HEX display unavailable; "
+            "terminal game continues.\n"
+        );
+    }
 
     for (;;) {
+
+        circle_runner_init(
+            &game,
+            (unsigned int)time(NULL)
+        );
+
+        // Reset HEX display when starting or restarting.
+        score_display_show(game.score);
+
+        queued_jumps = 0;
+        deadline = cr_now_ms() + CR_FRAME_MS;
+
         circle_runner_render(&game);
 
-        if (!circle_runner_is_alive(&game)) {
-            fputs("R + Enter restart, or Enter/Q return to menu: ",
-                  stdout);
-            fflush(stdout);
+        while (circle_runner_is_alive(&game)) {
 
-            if (fgets(input, sizeof(input), stdin) == NULL) {
-                return;
+            // Input processing does not accelerate the game clock.
+            while (
+                (remaining = deadline - cr_now_ms()) > 0
+            ) {
+
+                key = cr_read_key((int)remaining);
+
+                if (key == -2 || key == 'q') {
+                    game.flags |= CR_FLAG_QUIT;
+                    break;
+                }
+
+                if (key == 'j' &&
+                    queued_jumps < CR_MAX_JUMPS) {
+
+                    ++queued_jumps;
+                }
             }
 
-            if (tolower((unsigned char)input[0]) == 'r') {
-                circle_runner_init(
-                    &game,
-                    (unsigned int)time(NULL) + game.turns
-                );
-                continue;
-            }
-
-            return;
-        }
-
-        fputs("Move> ", stdout);
-        fflush(stdout);
-
-        if (fgets(input, sizeof(input), stdin) == NULL) {
-            return;
-        }
-
-        // Check for oversized commands.
-        for (ch = 0;
-             input[ch] != '\0' && ch < (int)sizeof(input) - 1;
-             ++ch) {
-            if (input[ch] == '\n') {
+            if ((game.flags & CR_FLAG_QUIT) != 0U) {
                 break;
             }
+
+            // Advance gameplay on the scheduled tick.
+            circle_runner_step(
+                &game,
+                queued_jumps > 0
+            );
+
+            if (queued_jumps > 0) {
+                --queued_jumps;
+            }
+
+            // Show the current score after each tick.
+            score_display_show(game.score);
+
+            circle_runner_render(&game);
+
+            deadline += CR_FRAME_MS;
+
+            // Prevent accumulated delays from speeding up the game.
+            if (deadline < cr_now_ms()) {
+                deadline = cr_now_ms() + CR_FRAME_MS;
+            }
         }
 
-        // Flush leftover characters from oversized input.
-        if (ch == (int)sizeof(input) - 1 &&
-            input[ch - 1] != '\n') {
+        // Restore normal terminal input for the restart menu.
+        tcsetattr(
+            STDIN_FILENO,
+            TCSANOW,
+            &saved
+        );
 
-            int next;
-
-            do {
-                next = getchar();
-            } while (next != '\n' && next != EOF);
-
-            puts("Command too long. Use J, Q, or Enter.");
-            continue;
+        if ((game.flags & CR_FLAG_QUIT) != 0U) {
+            break;
         }
 
-        ch = tolower((unsigned char)input[0]);
+        fputs(
+            "R + Enter to restart; Enter/Q to return: ",
+            stdout
+        );
 
-        if (ch == 'q') {
-            game.flags |= CR_FLAG_QUIT;
-            puts("Returning to the arcade menu.");
-            return;
+        fflush(stdout);
+
+        if (fgets(answer, sizeof(answer), stdin) == NULL ||
+            tolower((unsigned char)answer[0]) != 'r') {
+            break;
         }
 
-        if (ch != 'j' && ch != '\n') {
-            puts("Invalid command. Use J, Q, or Enter.");
-            continue;
+        // Reactivate immediate keyboard input on restart.
+        if (tcsetattr(
+                STDIN_FILENO,
+                TCSANOW,
+                &raw
+            ) != 0) {
+            break;
         }
-
-        jump = (ch == 'j');
-
-        circle_runner_step(&game, jump);
     }
-} 
+
+    // Clear HEX0-HEX5 and release the FPGA memory mapping.
+    score_display_stop();
+}
