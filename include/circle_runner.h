@@ -1,7 +1,7 @@
 
 /*
  * File: circle_runner.h
- * Project: DE10 Mini Arcade - SWE-350 Milestone 2, Release 2
+ * Project: DE10 Mini Arcade - SWE-350 Milestone 4
  * Purpose: Real-time Dino Runner public interface and configuration.
  * Platform: ARM HPS with Angstrom Linux (C99/POSIX).
  */
@@ -17,6 +17,8 @@
 #define CR_SECOND_JUMP 3
 #define CR_MAX_JUMPS 2
 #define CR_FALL_TICKS 6
+/* Glide ability configuration. */
+#define CR_GLIDE_DURATION_MS 10000
 
 #define CR_PIT_MIN_WIDTH 2
 #define CR_PIT_MAX_WIDTH 4
@@ -50,6 +52,11 @@ typedef struct {
     int fall_start_height;
     int fall_ticks_remaining;
 
+    /* Glide ability state. */
+    int is_gliding;
+    int glide_used;
+    long long glide_start_ms;
+
     /* Group generator: remaining columns and following clear ground. */
     int hazard_cooldown;
     int run_remaining;
@@ -58,7 +65,9 @@ typedef struct {
 } CircleRunner;
 
 void circle_runner_init(CircleRunner *game, unsigned int seed);
-void circle_runner_step(CircleRunner *game, int jump);
+void circle_runner_step(CircleRunner *game, int jump, long long now_ms);
+int circle_runner_toggle_glide(CircleRunner *game, long long now_ms);
+void circle_runner_update_glide(CircleRunner *game, long long now_ms);
 void circle_runner_render(const CircleRunner *game);
 int circle_runner_is_alive(const CircleRunner *game);
 void circle_runner_start(void);

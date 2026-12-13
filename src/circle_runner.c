@@ -1,9 +1,10 @@
 
 /*
  * File: circle_runner.c
- * Project: DE10 Mini Arcade - SWE-350 Milestone 2, Release 2
+ * Project: DE10 Mini Arcade - SWE-350 Milestone 4, Release 4
  * Purpose: Real-time runner with 4+3 jumps, six-tick descents,
- *          and at least eight clear columns between ALL hazard groups.
+ *          ten-second glide ability, and at least eight clear
+ *          columns between ALL hazard groups.
  */
 
 #define _POSIX_C_SOURCE 200809L
@@ -62,11 +63,65 @@ void circle_runner_init(CircleRunner *game, unsigned int seed)
     game->fall_start_height = 0;
     game->fall_ticks_remaining = 0;
 
+    // Reset glide ability.
+    game->is_gliding = 0;
+    game->glide_used = 0;
+    game->glide_start_ms = 0LL;
+
     // Reset obstacle generation.
     game->hazard_cooldown = CR_GROUP_SPACING;
     game->run_remaining = 0;
     game->run_tile = '.';
     game->run_height = 0U;
+}
+
+/**
+ * circle_runner_toggle_glide - Activate or deactivate gliding.
+ * game: Writable game state.
+ * now_ms: Current time in milliseconds.
+ * Returns: 1 if the glide state changed, otherwise 0.
+ */
+int circle_runner_toggle_glide(CircleRunner *game, long long now_ms)
+{
+    if (!circle_runner_is_alive(game)) {
+        return 0;
+    }
+
+    // Pressing glide again stops the current glide.
+    if (game->is_gliding) {
+        game->is_gliding = 0;
+        return 1;
+    }
+
+    // Glide can only activate after the first jump.
+    if (game->jumps_used == 0 ||
+        game->glide_used ||
+        game->height <= 0) {
+        return 0;
+    }
+
+    game->is_gliding = 1;
+    game->glide_used = 1;
+    game->glide_start_ms = now_ms;
+
+    return 1;
+}
+
+/**
+ * circle_runner_update_glide - Stop gliding when its timer expires.
+ * game: Writable game state.
+ * now_ms: Current time in milliseconds.
+ */
+void circle_runner_update_glide(CircleRunner *game, long long now_ms)
+{
+    if (game == NULL || !game->is_gliding) {
+        return;
+    }
+
+    // Automatically end glide after ten seconds.
+    if (now_ms - game->glide_start_ms >= CR_GLIDE_DURATION_MS) {
+        game->is_gliding = 0;
+    }
 }
 
 /**
@@ -223,14 +278,18 @@ static char cr_next_tile(CircleRunner *game,
  * circle_runner_step - Advance the game by one tick.
  * game: Writable game state.
  * jump: Nonzero requests the first or second jump.
+ * now_ms: Current time in milliseconds.
  *
  * Pseudocode:
+ *
+ * CHECK whether the glide timer has expired
  *
  * IF an available jump is requested:
  *     ADD four or three rows to player height
  *     RESET the six-tick falling timer
+ *     REFRESH glide timer if already gliding and double jumping
  *
- * ELSE IF airborne:
+ * ELSE IF airborne and not gliding:
  *     UPDATE descent over six ticks
  *
  * MOVE terrain left
@@ -241,9 +300,9 @@ static char cr_next_tile(CircleRunner *game,
  *     INCREASE score by ten
  *
  * IF player safely lands:
- *     RESTORE both jumps
+ *     RESTORE both jumps and glide availability
  */
-void circle_runner_step(CircleRunner *game, int jump)
+void circle_runner_step(CircleRunner *game, int jump, long long now_ms)
 {
     int i;
     int jumped = 0;
@@ -252,6 +311,9 @@ void circle_runner_step(CircleRunner *game, int jump)
     if (!circle_runner_is_alive(game)) {
         return;
     }
+
+    // Automatically stop glide when its ten-second timer expires.
+    circle_runner_update_glide(game, now_ms);
 
     // Process a first jump or double jump.
     if (jump &&
@@ -273,11 +335,16 @@ void circle_runner_step(CircleRunner *game, int jump)
         game->fall_start_height = game->height;
         game->fall_ticks_remaining = CR_FALL_TICKS;
 
+        // A second jump refreshes the glide timer without ending glide.
+        if (game->is_gliding && game->jumps_used == 2) {
+            game->glide_start_ms = now_ms;
+        }
+
         jumped = 1;
     }
 
-    // Descend proportionally over exactly six ticks.
-    if (!jumped && game->height > 0) {
+    // Descend proportionally over exactly six ticks unless gliding.
+    if (!jumped && game->height > 0 && !game->is_gliding) {
 
         if (game->fall_ticks_remaining > 0) {
             --game->fall_ticks_remaining;
@@ -336,13 +403,17 @@ void circle_runner_step(CircleRunner *game, int jump)
     // Award ten points for each successfully survived tick.
     game->score += 10U;
 
-    // Landing safely restores both jumps.
+    // Landing safely restores both jumps and glide availability.
     if (game->height == 0 &&
         game->terrain[CR_PLAYER_X] == '.') {
 
         game->jumps_used = 0;
         game->fall_start_height = 0;
         game->fall_ticks_remaining = 0;
+
+        game->is_gliding = 0;
+        game->glide_used = 0;
+        game->glide_start_ms = 0LL;
     }
 }
 
@@ -363,15 +434,21 @@ void circle_runner_render(const CircleRunner *game)
     // Clear the display.
     printf("\033[H\033[J");
 
-    puts("=== DINO RUNNER - RELEASE 2 ===");
+    puts("=== DINO RUNNER - RELEASE 4 ===");
 
     printf(
-        "Score: %u   Tick: %u   Height: %d   Jumps: %d/%d\n\n",
+        "Score: %u   Tick: %u   Height: %d   Jumps: %d/%d\n",
         game->score,
         game->turns,
         game->height,
         game->jumps_used,
         CR_MAX_JUMPS
+    );
+
+    printf(
+        "Glide: %s\n\n",
+        game->is_gliding ? "ACTIVE" :
+        game->glide_used ? "USED" : "READY"
     );
 
     // Draw the sky and obstacle stacks.
@@ -410,8 +487,9 @@ void circle_runner_render(const CircleRunner *game)
     puts(line);
 
     puts("------------------------------------");
-    puts("J: jump / double jump   Q: arcade menu");
+    puts("J: jump / double jump   G: glide   Q: arcade menu");
     puts("#: 2-4 high stacks   *: bushes   gaps: pits");
+    puts("Glide lasts 10 seconds and can be stopped with G.");
     puts("At least 8 clear ground columns between EVERY group.");
 
     if (!circle_runner_is_alive(game)) {
@@ -491,6 +569,7 @@ static int cr_read_key(int timeout_ms)
  * WHILE player is alive:
  *     COLLECT inputs until the next update
  *     QUEUE up to two jump requests
+ *     ACTIVATE OR DEACTIVATE glide when G is pressed
  *     EXIT if Q is pressed
  *     ADVANCE simulation
  *     UPDATE physical score display
@@ -577,6 +656,14 @@ void circle_runner_start(void)
 
                     ++queued_jumps;
                 }
+
+                // G toggles glide during an airborne sequence.
+                if (key == 'g') {
+                    circle_runner_toggle_glide(
+                        &game,
+                        cr_now_ms()
+                    );
+                }
             }
 
             if ((game.flags & CR_FLAG_QUIT) != 0U) {
@@ -586,7 +673,8 @@ void circle_runner_start(void)
             // Advance gameplay on the scheduled tick.
             circle_runner_step(
                 &game,
-                queued_jumps > 0
+                queued_jumps > 0,
+                cr_now_ms()
             );
 
             if (queued_jumps > 0) {
