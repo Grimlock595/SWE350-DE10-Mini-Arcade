@@ -1,12 +1,12 @@
 
 /*
  * File: test_tetris.c
- * Project: SWE-350 DE10 Mini Arcade - Release 2
+ * Project: SWE-350 DE10 Mini Arcade - Release 4
  *
  * Purpose:
  * Automated testing for all seven Tetrominoes,
  * rotation, movement, collisions, falling,
- * line clearing, scoring, and game-over behavior.
+ * soft drop, line clearing, scoring, and game-over behavior.
  */
 
 #include <assert.h>
@@ -125,6 +125,7 @@ static void test_shapes(void)
  * Invalid movements
  * Left and right boundaries
  * Gravity
+ * Soft drop
  * Hard drop
  * Line clearing
  * Score updates
@@ -136,6 +137,7 @@ static void test_board(void)
 
     int i;
     int x;
+    int original_y;
 
     // TEST 1: Initialize game.
     tetris_init_seed(&g, 9U);
@@ -160,18 +162,28 @@ static void test_board(void)
 
     assert(!tetris_move(&g, 1));
 
-    // TEST 5: Gravity.
+    // TEST 5: Automatic gravity.
     tetris_init_seed(&g, 42U);
 
     assert(tetris_tick(&g) == 1);
     assert(g.piece_y == 0);
 
-    // TEST 6: Hard drop and locking.
+    // TEST 6: Soft drop moves the piece down one cell.
+    tetris_init_seed(&g, 42U);
+
+    original_y = g.piece_y;
+
+    assert(tetris_tick(&g) == 1);
+    assert(g.piece_y == original_y + 1);
+
+    // TEST 7: Hard drop and locking.
+    tetris_init_seed(&g, 42U);
+
     tetris_hard_drop(&g);
 
     assert(g.pieces_locked == 1U);
 
-    // TEST 7: Line clearing.
+    // TEST 8: Line clearing.
     tetris_init_seed(&g, 9U);
 
     for (x = 0; x < TETRIS_WIDTH; ++x) {
@@ -188,7 +200,7 @@ static void test_board(void)
         assert(g.board[19][x] == 0U);
     }
 
-    // TEST 8: Blocked placement.
+    // TEST 9: Blocked placement.
     tetris_init_seed(&g, 7U);
 
     for (i = 0; i < TETRIS_WIDTH; ++i) {
@@ -203,7 +215,7 @@ static void test_board(void)
         )
     );
 
-    // TEST 9: Game Over prevents movement.
+    // TEST 10: Game Over prevents movement.
     g.flags |= TETRIS_FLAG_OVER;
 
     assert(!tetris_move(&g, 1));
@@ -235,7 +247,7 @@ int main(void)
 
     puts(
         "PASS: Boundaries, movement, gravity, "
-        "line clearing, score and game over"
+        "soft drop, line clearing, score and game over"
     );
 
     // Verify NULL pointer handling.

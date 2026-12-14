@@ -1,12 +1,26 @@
 
 /*
  * File: tetris.c
- * Project: SWE-350 DE10 Mini Arcade - Release 2
+ * Project: SWE-350 DE10 Mini Arcade - Release 4
  *
  * Purpose:
  * Seven Tetromino shapes, clockwise rotation,
  * real-time gravity, collision detection,
  * line clearing, scoring, and seven-segment output.
+ *
+ * Physical Controls:
+ * KEY0 = Move right
+ * KEY1 = Soft drop
+ * KEY2 = Rotate clockwise
+ * KEY3 = Move left
+ *
+ * Keyboard Controls:
+ * A/D = Move left/right
+ * W = Rotate clockwise
+ * S = Soft drop
+ * Space = Hard drop
+ * R = Restart
+ * Q = Return to arcade menu
  *
  * Platform:
  * C99 / POSIX Linux on ARM HPS.
@@ -26,6 +40,7 @@
 
 #include "tetris.h"
 #include "score_display.h"
+#include "button_input.h"
 
 /*
  * Seven Tetromino shapes.
@@ -628,7 +643,7 @@ void tetris_render(const TetrisGame *game)
     // Clear terminal before rendering.
     printf("\033[H\033[J");
 
-    puts("=== TETRIS - RELEASE 2 ===");
+    puts("=== TETRIS - RELEASE 4 ===");
 
     printf(
         "Score: %u   Lines: %u   Locked: %u   Piece: %c\n",
@@ -686,6 +701,8 @@ void tetris_render(const TetrisGame *game)
     puts("W: Rotate clockwise");
     puts("S: Soft drop");
     puts("Space: Hard drop");
+    puts("KEY0: Right | KEY1: Soft drop");
+    puts("KEY2: Rotate | KEY3: Left");
     puts("R: Restart | Q: Arcade menu");
     puts("Gravity is automatic. No Enter required.");
 
@@ -763,18 +780,20 @@ static int read_key(int timeout_ms)
  *
  * SAVE terminal settings
  * ENABLE immediate keyboard input
+ * INITIALIZE physical pushbuttons
  * INITIALIZE Tetris
  * ACTIVATE seven-segment display
  * SCHEDULE first gravity tick
  *
  * WHILE running:
  *     READ keyboard with timeout
+ *     READ physical pushbuttons
  *
- *     IF A/D:
+ *     IF A/D or KEY3/KEY0:
  *         MOVE piece horizontally
- *     IF W:
+ *     IF W or KEY2:
  *         ROTATE piece
- *     IF S:
+ *     IF S or KEY1:
  *         SOFT DROP
  *     IF SPACE:
  *         HARD DROP
@@ -790,6 +809,7 @@ static int read_key(int timeout_ms)
  *     RENDER changes
  *
  * DEACTIVATE seven-segment display
+ * RELEASE physical pushbuttons
  * RESTORE terminal settings
  */
 void tetris_start(void)
@@ -801,6 +821,9 @@ void tetris_start(void)
 
     long long deadline;
 
+    unsigned int previous_buttons = 0U;
+
+    int buttons_ready = 0;
     int running = 1;
 
     // Require an interactive terminal.
@@ -823,6 +846,22 @@ void tetris_start(void)
 
         perror("Tetris terminal setup failed");
         return;
+    }
+
+    /*
+     * Initialize physical pushbuttons.
+     * Keyboard controls remain available if initialization fails.
+     */
+    buttons_ready = (button_input_start() == 1);
+
+    if (buttons_ready) {
+        previous_buttons = button_input_read();
+    } else {
+        fprintf(
+            stderr,
+            "Tetris physical buttons unavailable; "
+            "keyboard controls remain active.\n"
+        );
     }
 
     // Activate HEX hardware only while Tetris is playing.
@@ -848,6 +887,9 @@ void tetris_start(void)
 
         long long remaining = deadline - now_ms();
 
+        unsigned int buttons = 0U;
+        unsigned int pressed = 0U;
+
         int key;
         int changed = 0;
 
@@ -861,6 +903,19 @@ void tetris_start(void)
         }
 
         key = read_key((int)remaining);
+
+        /*
+         * Read physical buttons and detect new presses.
+         * A held button does not repeatedly trigger actions.
+         */
+        if (buttons_ready) {
+
+            buttons = button_input_read();
+
+            pressed = buttons & ~previous_buttons;
+
+            previous_buttons = buttons;
+        }
 
         // Quit on Q or terminal disconnection.
         if (key == 'q' || key == -2) {
@@ -881,7 +936,7 @@ void tetris_start(void)
 
         } else if (!tetris_is_over(&game)) {
 
-            // Process gameplay controls.
+            // Process keyboard gameplay controls.
             switch (key) {
 
                 case 'a':
@@ -908,6 +963,24 @@ void tetris_start(void)
 
                 default:
                     break;
+            }
+
+            // Process physical gameplay controls.
+            if (pressed & BUTTON_KEY0) {
+                changed |= tetris_move(&game, 1);
+            }
+
+            if (pressed & BUTTON_KEY1) {
+                (void)tetris_tick(&game);
+                changed = 1;
+            }
+
+            if (pressed & BUTTON_KEY2) {
+                changed |= tetris_rotate(&game);
+            }
+
+            if (pressed & BUTTON_KEY3) {
+                changed |= tetris_move(&game, -1);
             }
         }
 
@@ -939,6 +1012,11 @@ void tetris_start(void)
 
     // Blank HEX0-HEX5 and release hardware.
     score_display_stop();
+
+    // Release physical pushbutton mapping.
+    if (buttons_ready) {
+        button_input_stop();
+    }
 
     // Restore normal terminal behavior.
     (void)tcsetattr(

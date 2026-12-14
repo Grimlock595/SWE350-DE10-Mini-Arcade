@@ -1,9 +1,12 @@
 
 /*
  * File: test_minotaur.c
- * Project: DE10 Mini Arcade - SWE-350 Milestone 2, Release 2
- * Purpose: Test random DFS start, sealed/unsealed border exit,
- *          adaptive countdown, two-step chase and escape.
+ * Project: SWE-350 DE10 Mini Arcade - Release 4
+ *
+ * Purpose:
+ * Test random DFS start, sealed/unsealed border exit,
+ * adaptive countdown, two-step chase, escape,
+ * movement, and game-over behavior.
  */
 
 #include <assert.h>
@@ -176,17 +179,11 @@ static int border_openings(const MazeGame *g)
 /**
  * test_generation - Verify random corner starts and sealed exits.
  *
- * Pseudocode:
- * FOR many random seeds:
- *     GENERATE two identical mazes
- *     VERIFY deterministic results
- *     VERIFY starting corner is valid
- *     VERIFY player begins at chosen starting corner
- *     VERIFY border contains no openings
- *     VERIFY exit is a border wall
- *     VERIFY route-dependent countdown
- * VERIFY all four start corners are used
- * VERIFY all three countdown categories appear
+ * Tests:
+ * Deterministic maze generation
+ * Four possible starting corners
+ * Sealed border exits
+ * Route-dependent countdown lengths
  */
 static void test_generation(void)
 {
@@ -207,7 +204,6 @@ static void test_generation(void)
         minotaur_init(&a, seed);
         minotaur_init(&b, seed);
 
-        // Identical seeds must produce identical mazes.
         assert(
             memcmp(
                 a.cells,
@@ -226,7 +222,6 @@ static void test_generation(void)
             a.exit_y == b.exit_y
         );
 
-        // Start must be an interior corner.
         assert(
             (a.start_x == 1 ||
              a.start_x == MAZE_SIZE - 2) &&
@@ -247,14 +242,12 @@ static void test_generation(void)
             a.cells[MAZE_CENTER][MAZE_CENTER] == ' '
         );
 
-        // No border walls may be open yet.
         assert(border_openings(&a) == 0);
 
         assert(
             a.cells[a.exit_y][a.exit_x] == '#'
         );
 
-        // Exit must be on the outer border.
         assert(
             (a.exit_x == 0 ||
              a.exit_x == MAZE_SIZE - 1) &&
@@ -265,7 +258,6 @@ static void test_generation(void)
         inside_x =
             a.exit_x == 0 ? 1 : MAZE_SIZE - 2;
 
-        // Exit must differ from the starting corner.
         assert(
             a.start_x != inside_x ||
             a.start_y != a.exit_y
@@ -277,7 +269,6 @@ static void test_generation(void)
 
         seen_start[idx] = 1;
 
-        // Independently calculate route to border.
         distance = route(
             &a,
             MAZE_CENTER,
@@ -305,12 +296,10 @@ static void test_generation(void)
         ] = 1;
     }
 
-    // All four corners must occur across the seeds.
     for (seed = 0U; seed < 4U; ++seed) {
         assert(seen_start[seed]);
     }
 
-    // All three countdown lengths must occur.
     for (seed = 0U; seed < 3U; ++seed) {
         assert(seen_timer[seed]);
     }
@@ -323,16 +312,6 @@ static void test_generation(void)
 
 /**
  * test_opening_and_escape - Verify opening the border exit.
- *
- * Pseudocode:
- * GENERATE maze
- * VERIFY border is entirely sealed
- * PLACE player beside the selected exit
- * VERIFY attempting to enter exit is blocked
- * MOVE player to center
- * VERIFY exactly one wall becomes an opening
- * MOVE player to that opening
- * VERIFY victory
  */
 static void test_opening_and_escape(void)
 {
@@ -346,13 +325,11 @@ static void test_opening_and_escape(void)
 
     assert(border_openings(&g) == 0);
 
-    // Position beside the sealed exit before center visit.
     g.player_x = inside_x;
     g.player_y = g.exit_y;
 
     assert(border_openings(&g) == 0);
 
-    // Attempting to pass through the border must fail.
     assert(
         minotaur_move(
             &g,
@@ -361,7 +338,6 @@ static void test_opening_and_escape(void)
         ) == 0
     );
 
-    // Reach the center and activate the exit.
     move_route(
         &g,
         MAZE_CENTER,
@@ -375,19 +351,16 @@ static void test_opening_and_escape(void)
 
     assert(g.center_time == 100);
 
-    // Exactly one border wall has opened.
     assert(border_openings(&g) == 1);
 
     assert(
         g.cells[g.exit_y][g.exit_x] == ' '
     );
 
-    // Countdown has begun, but chase is not active.
     assert(
         (g.flags & MAZE_FLAG_CHASING) == 0U
     );
 
-    // The player can escape during the countdown.
     move_route(
         &g,
         inside_x,
@@ -415,16 +388,6 @@ static void test_opening_and_escape(void)
 
 /**
  * test_chase - Verify Minotaur timing and pursuit speed.
- *
- * Pseudocode:
- * MOVE player to center
- * VERIFY countdown does not expire early
- * VERIFY capture at deadline if player stays at center
- * RESET
- * PLACE player far from center
- * ACTIVATE chase
- * VERIFY two BFS steps in one second
- * VERIFY no additional movement during same second
  */
 static void test_chase(void)
 {
@@ -437,7 +400,6 @@ static void test_chase(void)
 
     minotaur_init(&g, 11U);
 
-    // Reach center at simulated time 100.
     move_route(
         &g,
         MAZE_CENTER,
@@ -454,7 +416,6 @@ static void test_chase(void)
         (g.flags & MAZE_FLAG_CHASING) == 0U
     );
 
-    // Remaining at center causes capture when it awakens.
     minotaur_update(
         &g,
         100 + g.countdown_seconds
@@ -464,7 +425,6 @@ static void test_chase(void)
         (g.flags & MAZE_FLAG_CAUGHT) != 0U
     );
 
-    // Reset for movement-speed testing.
     minotaur_init(&g, 11U);
 
     far_x =
@@ -487,7 +447,6 @@ static void test_chase(void)
 
     assert(before > 4);
 
-    // Activate chase directly for deterministic testing.
     g.flags =
         MAZE_FLAG_CENTER |
         MAZE_FLAG_CHASING;
@@ -501,7 +460,6 @@ static void test_chase(void)
         g.monster_y == MAZE_CENTER
     );
 
-    // One pursuit update must advance two cells.
     minotaur_update(&g, 101);
 
     after = route(
@@ -515,7 +473,6 @@ static void test_chase(void)
 
     assert(after == before - 2);
 
-    // Repeated update in same second cannot advance again.
     minotaur_update(&g, 101);
 
     assert(
@@ -537,6 +494,7 @@ static void test_chase(void)
 
 /**
  * main - Execute all automated maze tests.
+ *
  * Returns: 0 if all tests pass.
  */
 int main(void)
@@ -548,12 +506,10 @@ int main(void)
     assert(g.rng != 0U);
     assert(g.moves == 0U);
 
-    // Invalid command must not move the player.
     assert(
         minotaur_move(&g, 'x', 100) == 0
     );
 
-    // Starting from the top edge prevents upward movement.
     assert(
         minotaur_move(&g, 'w', 100) == 0 ||
         g.start_y == MAZE_SIZE - 2
@@ -563,7 +519,6 @@ int main(void)
     test_opening_and_escape();
     test_chase();
 
-    // NULL pointer safety.
     minotaur_init(NULL, 1U);
     minotaur_update(NULL, 100);
 

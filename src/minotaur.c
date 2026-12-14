@@ -1,10 +1,22 @@
 
 /*
  * File: minotaur.c
- * Project: DE10 Mini Arcade - SWE-350 Milestone 2, Release 2
+ * Project: DE10 Mini Arcade - SWE-350 Milestone 4, Release 4
  * Purpose: Random starting corner before DFS, border exit revealed on
  *          reaching center, adaptive countdown and two-step timed pursuit.
+ *
+ * Physical Controls:
+ * KEY0 = Right
+ * KEY1 = Down
+ * KEY2 = Up
+ * KEY3 = Left
+ *
+ * Keyboard Controls:
+ * W/A/S/D = Movement
+ * R = Restart
+ * Q = Return to menu
  */
+
 #define _POSIX_C_SOURCE 200809L
 
 #include <ctype.h>
@@ -16,6 +28,7 @@
 #include <unistd.h>
 
 #include "minotaur.h"
+#include "button_input.h"
 
 static const int dx[4] = {0, 1, 0, -1};
 static const int dy[4] = {-1, 0, 1, 0};
@@ -118,17 +131,6 @@ static void maze_carve(MazeGame *game)
  * first_step: Optional output for the first movement.
  *
  * Returns: Shortest route length or -1 if unreachable.
- *
- * Pseudocode:
- * INITIALIZE visited cells and queue
- * ENQUEUE the starting cell
- * WHILE queue contains cells:
- *     REMOVE the next cell
- *     INSPECT its walkable neighbors
- *     SAVE each unvisited neighbor's predecessor
- *     ENQUEUE unvisited neighbors
- * STOP when destination is discovered
- * RECONSTRUCT first step when requested
  */
 static int maze_bfs(
     const MazeGame *game,
@@ -221,19 +223,6 @@ static int maze_bfs(
 
 /**
  * minotaur_init - Initialize the randomized labyrinth.
- *
- * game: Writable game state.
- * seed: Deterministic random seed.
- *
- * Pseudocode:
- * FILL the maze with walls
- * CHOOSE the player starting corner
- * CARVE the maze starting from that selected corner
- * CHOOSE a different corner for the border exit
- * KEEP the border exit sealed
- * MEASURE shortest center-to-exit path
- * CHOOSE a 5, 10 or 15-second countdown
- * RESET player, monster and timers
  */
 void minotaur_init(MazeGame *game, unsigned int seed)
 {
@@ -326,8 +315,6 @@ void minotaur_init(MazeGame *game, unsigned int seed)
 
 /**
  * minotaur_is_finished - Check whether the player won or was caught.
- * game: Pointer to game state.
- * Returns: Nonzero if the game has ended.
  */
 int minotaur_is_finished(const MazeGame *game)
 {
@@ -340,15 +327,6 @@ int minotaur_is_finished(const MazeGame *game)
 
 /**
  * maze_chase - Move the Minotaur along the shortest route.
- *
- * game: Writable game state.
- *
- * Pseudocode:
- * REPEAT two movements:
- *     CHECK whether the player has already been caught
- *     FIND the shortest path to the player
- *     MOVE one tile along that path
- *     CHECK capture again
  */
 static void maze_chase(MazeGame *game)
 {
@@ -398,20 +376,6 @@ static void maze_chase(MazeGame *game)
 
 /**
  * minotaur_update - Update the countdown and Minotaur pursuit.
- *
- * game: Writable state.
- * now: Current time, injectable for unit testing.
- *
- * Pseudocode:
- * IF center not reached or game finished:
- *     RETURN
- * IF countdown still running:
- *     RETURN
- * IF countdown just expired:
- *     ACTIVATE pursuit
- * ELSE IF pursuit interval has not elapsed:
- *     RETURN
- * MOVE Minotaur two cells
  */
 void minotaur_update(MazeGame *game, time_t now)
 {
@@ -460,27 +424,6 @@ void minotaur_update(MazeGame *game, time_t now)
 
 /**
  * minotaur_move - Attempt one player movement.
- *
- * game: Writable state.
- * direction: WASD keyboard command.
- * now: Current time.
- *
- * Returns:
- * 1 for successful movement.
- * 0 for blocked/invalid movement.
- *
- * Pseudocode:
- * PROCESS elapsed timers
- * VALIDATE movement direction
- * REJECT walls or off-board moves
- * MOVE player
- * IF player reaches center for first time:
- *     START countdown
- *     REPLACE one border wall with an open exit
- * IF player reaches open exit:
- *     WIN
- * IF player enters active Minotaur location:
- *     LOSE
  */
 int minotaur_move(
     MazeGame *game,
@@ -573,14 +516,6 @@ int minotaur_move(
 
 /**
  * minotaur_render - Display the current maze.
- *
- * game: Read-only game state.
- * now: Current time.
- *
- * C = center
- * P = player
- * E = opened exit
- * M = active Minotaur
  */
 void minotaur_render(const MazeGame *game, time_t now)
 {
@@ -681,6 +616,11 @@ void minotaur_render(const MazeGame *game, time_t now)
         "R: restart   Q: menu"
     );
 
+    puts(
+        "KEY0: Right  KEY1: Down  "
+        "KEY2: Up  KEY3: Left"
+    );
+
     fflush(stdout);
 }
 
@@ -735,16 +675,8 @@ static int maze_read_key(int milliseconds)
 /**
  * minotaur_start - Run real-time maze gameplay.
  *
- * Pseudocode:
- * SAVE terminal configuration
- * INITIALIZE randomized maze
- * ENABLE immediate input
- * WHILE running:
- *     READ input with a short timeout
- *     HANDLE movement, restart or quit
- *     ADVANCE countdown and pursuit
- *     RENDER the maze
- * RESTORE terminal settings before return
+ * Physical controls use press-edge detection so holding a button
+ * does not cause repeated movement.
  */
 void minotaur_start(void)
 {
@@ -753,7 +685,10 @@ void minotaur_start(void)
     struct termios raw;
 
     unsigned int seed = (unsigned int)time(NULL);
+    unsigned int previous_buttons = 0U;
+
     int running = 1;
+    int buttons_ready = 0;
 
     if (
         !isatty(STDIN_FILENO) ||
@@ -780,6 +715,16 @@ void minotaur_start(void)
         return;
     }
 
+    /*
+     * Initialize physical pushbuttons.
+     * Keyboard controls remain available if initialization fails.
+     */
+    buttons_ready = (button_input_start() == 1);
+
+    if (buttons_ready) {
+        previous_buttons = button_input_read();
+    }
+
     minotaur_init(&game, seed);
     minotaur_render(&game, time(NULL));
 
@@ -787,31 +732,69 @@ void minotaur_start(void)
         int key = maze_read_key(MAZE_INPUT_POLL_MS);
         time_t now = time(NULL);
 
+        unsigned int buttons = 0U;
+        unsigned int pressed = 0U;
+
+        /*
+         * Read physical buttons and detect newly pressed buttons.
+         */
+        if (buttons_ready) {
+            buttons = button_input_read();
+
+            pressed = buttons & ~previous_buttons;
+
+            previous_buttons = buttons;
+        }
+
         if (key == -2 || key == 'q') {
             break;
         }
 
         if (key == 'r') {
             minotaur_init(&game, ++seed);
-        } else if (
-            !minotaur_is_finished(&game) &&
-            (
+        } else {
+            char direction = '\0';
+
+            /*
+             * Translate physical buttons into existing WASD commands.
+             */
+            if (pressed & BUTTON_KEY0) {
+                direction = 'd';       /* Right */
+            } else if (pressed & BUTTON_KEY1) {
+                direction = 's';       /* Down */
+            } else if (pressed & BUTTON_KEY2) {
+                direction = 'w';       /* Up */
+            } else if (pressed & BUTTON_KEY3) {
+                direction = 'a';       /* Left */
+            } else if (
                 key == 'w' ||
                 key == 'a' ||
                 key == 's' ||
                 key == 'd'
-            )
-        ) {
-            minotaur_move(
-                &game,
-                (char)key,
-                now
-            );
+            ) {
+                direction = (char)key;
+            }
+
+            if (
+                direction != '\0' &&
+                !minotaur_is_finished(&game)
+            ) {
+                minotaur_move(
+                    &game,
+                    direction,
+                    now
+                );
+            }
         }
 
         // The chase runs even if no keys are pressed.
         minotaur_update(&game, now);
         minotaur_render(&game, now);
+    }
+
+    // Release hardware resources.
+    if (buttons_ready) {
+        button_input_stop();
     }
 
     // Restore input settings for the arcade menu.
