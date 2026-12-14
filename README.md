@@ -1,104 +1,166 @@
-# DE10 Mini Arcade — SWE-350 Milestone 2, Release 2
+# SWE-350 DE10 Mini Arcade – Release 4
 
 **Student:** James Hohn  
-**Course:** SWE-350 Embedded Systems, Grand Canyon University  
-**Platform:** Terasic DE10-Standard (Cyclone V SoC / ARM HPS)  
-**Operating system:** Angstrom Linux  
-**Language and build tools:** C99, GCC, GNU Make
+**Course:** SWE-350 – Embedded Systems  
+**Platform:** Terasic DE10-Standard  
+**Processor:** ARM HPS  
+**Operating System:** Angstrom Linux  
+**Programming Language:** C (C99)
 
-## Submission links
+## Project Repository
 
-- **GitHub repository:** https://github.com/Grimlock595/SWE350-DE10-Mini-Arcade
-- **Release 2 demonstration screencast:** https://www.loom.com/share/619119f1f0104bae837b1e056003b907
+[GitHub – SWE350-DE10-Mini-Arcade](https://github.com/Grimlock595/SWE350-DE10-Mini-Arcade)
 
-## Project overview
+## Release 4 Video Demonstrations
 
-The DE10 Mini Arcade is a terminal-based embedded application running on the DE10-Standard's ARM Hard Processor System (HPS). Release 2 builds upon the original arcade framework and provides three playable games, five automated C test suites, and memory-mapped FPGA seven-segment scoring for two of the games.
+**Code Walkthrough:**  
+[Watch the Code Walkthrough](https://youtube.com/shorts/GQfdlf4PRfA?feature=share)
 
-## Games and controls
+**Hardware Demonstration:**  
+[Watch the DE10 Hardware Demonstration](https://youtu.be/o3Y1dU_eq9w)
 
-| Selection | Game | Release 2 functionality | Controls |
-| --- | --- | --- | --- |
-| `1` | **Dino Runner / Circle Runner** | 120 ms game ticks; randomized pits, bushes, and stacked hazards; at least eight clear columns between hazard groups; 4-row first jump, 3-row second jump, six-tick descent; +10 points per survived tick | `J` jump/double jump, `Q` return to menu, `R` restart after game over |
-| `2` | **Minotaur's Labyrinth** | Randomized 15×15 DFS maze; random interior-corner starting point; center objective opens a border exit; route-based 5/10/15-second countdown; BFS Minotaur pursuit at two cells per second | `W/A/S/D` movement, `R` restart, `Q` menu |
-| `3` | **Tetris** | 10×20 field; seven standard Tetrominoes; shuffled seven-piece bag; clockwise rotations with limited horizontal wall kicks; gravity every 500 ms; line clearing; +100 points per completed row | `A/D` left/right, `W` rotate, `S` soft drop, `Space` hard drop, `R` restart, `Q` menu |
+## Project Overview
 
-The games use keyboard input through an interactive terminal. Dino Runner and Tetris display their scores on **HEX0–HEX5**; Minotaur's Labyrinth tracks progress without a hardware score display.
+The DE10 Mini Arcade is a C-based arcade application designed to run on the ARM HPS processor of the Terasic DE10-Standard development board.
 
-## FPGA seven-segment display integration
+The application includes three playable games:
 
-The shared `src/score_display.c` module provides score display encoding and direct FPGA register access. Dino Runner and Tetris independently call `score_display_start()`, `score_display_show(game.score)`, and `score_display_stop()` during their game lifecycles.
+1. **Circle Runner** – A side-scrolling obstacle avoidance game.
+2. **Minotaur's Labyrinth** – A maze navigation game where the player must reach the exit while avoiding the Minotaur.
+3. **Tetris** – A block-stacking puzzle game.
 
-- Lightweight HPS-to-FPGA bridge base: `0xFF200000`; mapped span: `0x00200000` bytes.
-- HEX3–HEX0 register offset: `0x6000` (physical `0xFF206000`).
-- HEX5–HEX4 register offset: `0x7000` (physical `0xFF207000`).
-- Active-low seven-segment encoding represents six decimal digits; scores over 999999 wrap to the final six digits.
-- The device is accessed using `/dev/mem` and `mmap()` on the target board, with the appropriate FPGA configuration loaded.
+Release 4 focuses on integrating the physical pushbuttons on the DE10-Standard board into all three games while preserving the existing keyboard controls.
 
-The physical board demonstration showed Dino Runner's terminal score matching `001470` on the HEX displays and Tetris's score matching `000500`.
+## Release 4 Improvements
 
-## Project files
+The main addition in Release 4 is a shared physical button input module.
+
+New files:
+
+- `include/button_input.h`
+- `src/button_input.c`
+
+The module provides shared functionality for initializing button input, reading physical button states, detecting button presses, and shutting down button input.
+
+Physical button controls:
+
+| Game | Physical Button | Function |
+|---|---|---|
+| Circle Runner | KEY0 | Jump / Double Jump |
+| Circle Runner | KEY3 | Glide |
+| Minotaur's Labyrinth | KEY0 | Move Right |
+| Minotaur's Labyrinth | KEY1 | Move Down |
+| Minotaur's Labyrinth | KEY2 | Move Up |
+| Minotaur's Labyrinth | KEY3 | Move Left |
+| Tetris | KEY0 | Move Right |
+| Tetris | KEY1 | Soft Drop |
+| Tetris | KEY2 | Rotate Clockwise |
+| Tetris | KEY3 | Move Left |
+
+The original keyboard controls remain available.
+
+## Project Structure
 
 ```text
-SWE350-DE10-Mini-Arcade/
-├── Makefile
-├── README.md
-├── src/
-│   ├── main.c
-│   ├── arcade.c
-│   ├── circle_runner.c
-│   ├── minotaur.c
-│   ├── tetris.c
-│   └── score_display.c
+DE10-Mini-Arcade/
 ├── include/
 │   ├── arcade.h
+│   ├── button_input.h
 │   ├── circle_runner.h
 │   ├── minotaur.h
-│   ├── tetris.h
-│   └── score_display.h
+│   ├── score_display.h
+│   └── tetris.h
+├── src/
+│   ├── arcade.c
+│   ├── button_input.c
+│   ├── circle_runner.c
+│   ├── main.c
+│   ├── minotaur.c
+│   ├── score_display.c
+│   └── tetris.c
 ├── tests/
 │   ├── test_arcade.c
 │   ├── test_circle_runner.c
 │   ├── test_minotaur.c
-│   ├── test_tetris.c
-│   └── test_score_display.c
-└── docs/
-    ├── Release2_Technical_Design.docx
-    ├── Release2_Test_Plan.docx
-    └── Release2_Submission_Links.docx
+│   ├── test_score_display.c
+│   └── test_tetris.c
+├── Makefile
+└── README.md
 ```
 
-## Build, test, and run
+## Building the Project
 
-Connect to the DE10-Standard over Ethernet:
+The project uses a Makefile for command-line compilation and testing.
 
-```sh
-ssh root@192.168.7.2
-```
+From the project directory, run:
 
-On the DE10 ARM HPS:
-
-```sh
-cd /home/root/DE10-Mini-Arcade
+```bash
 make clean
-make CC=gcc
-make test CC=gcc
+make
+```
+
+To run the automated tests:
+
+```bash
+make test
+```
+
+## Testing Results
+
+Release 4 was built and tested on the development environment and the DE10-Standard board.
+
+The following five test suites passed:
+
+- Arcade controller tests
+- Circle Runner tests
+- Minotaur's Labyrinth tests
+- Tetris tests
+- Score display tests
+
+The full application also built successfully, and the physical pushbuttons were tested on the DE10-Standard hardware.
+
+## Running on the DE10-Standard
+
+Connect to the board from the Mac Terminal:
+
+```bash
+ssh root@192.168.1.2
+```
+
+Navigate to the Release 4 project directory:
+
+```bash
+cd /home/root/DE10-Mini-Arcade-Release4
+```
+
+Run the application:
+
+```bash
 ./arcade
 ```
 
-The five test programs are `test_arcade`, `test_circle_runner`, `test_minotaur`, `test_tetris`, and `test_score_display`. The score-display unit test checks digit encoding independently of physical hardware; actual FPGA output was verified separately on the DE10 board.
+## Hardware Information
 
-## Technical documentation
+- **Board:** Terasic DE10-Standard
+- **Processor:** ARM HPS
+- **Operating System:** Angstrom Linux
+- **Compiler:** GCC 4.9.3
+- **Architecture:** ARM
 
-- [Release 2 Technical Design Specification](docs/Release2_Technical_Design.docx)
-- [Release 2 Test Plan](docs/Release2_Test_Plan.docx)
-- [Professor submission links (Word)](docs/Release2_Submission_Links.docx)
+The application uses the HPS for game execution and hardware interaction.
 
-## Known limitations and future work
+## Known Limitations
 
-The application currently renders game screens in the terminal rather than through VGA, and it uses terminal keyboard input rather than the board's physical pushbuttons. Physical seven-segment score output is implemented for Dino Runner and Tetris only. Future development may add VGA graphics, FPGA pushbutton input, and audio.
+- VGA output is not implemented in this release.
+- Audio functionality is not implemented in this release.
+- The demonstrated game interface runs in the Linux terminal.
 
-## Demonstration video
+## Release 4 Summary
 
-**Release 2 technical walkthrough and DE10 functional demonstration:**  
-https://www.loom.com/share/619119f1f0104bae837b1e056003b907
+Release 4 adds physical pushbutton support to Circle Runner, Minotaur's Labyrinth, and Tetris.
+
+The implementation introduces a shared button input module, integrates it into the existing games, preserves keyboard functionality, and includes the new source file in the Makefile build process.
+
+The project was verified through automated testing, successful compilation, and physical testing on the DE10-Standard board.
+
+**Latest Release 4 code commit:** `d99af4e` – Complete Release 4 physical button integration.

@@ -20,6 +20,7 @@
 
 #include "circle_runner.h"
 #include "score_display.h"
+#include "button_input.h"
 
 /**
  * circle_runner_is_alive - Check the current game state.
@@ -487,9 +488,10 @@ void circle_runner_render(const CircleRunner *game)
     puts(line);
 
     puts("------------------------------------");
-    puts("J: jump / double jump   G: glide   Q: arcade menu");
+    puts("J / KEY0: jump / double jump");
+    puts("G / KEY3: glide   Q: arcade menu");
     puts("#: 2-4 high stacks   *: bushes   gaps: pits");
-    puts("Glide lasts 10 seconds and can be stopped with G.");
+    puts("Glide lasts 10 seconds and can be stopped with G or KEY3.");
     puts("At least 8 clear ground columns between EVERY group.");
 
     if (!circle_runner_is_alive(game)) {
@@ -563,13 +565,13 @@ static int cr_read_key(int timeout_ms)
  *
  * SAVE terminal settings
  * ENABLE immediate keyboard input
- * INITIALIZE game
+ * INITIALIZE game and physical pushbuttons
  * ACTIVATE seven-segment display
  *
  * WHILE player is alive:
- *     COLLECT inputs until the next update
+ *     COLLECT keyboard and physical button inputs
  *     QUEUE up to two jump requests
- *     ACTIVATE OR DEACTIVATE glide when G is pressed
+ *     ACTIVATE OR DEACTIVATE glide
  *     EXIT if Q is pressed
  *     ADVANCE simulation
  *     UPDATE physical score display
@@ -577,7 +579,7 @@ static int cr_read_key(int timeout_ms)
  *
  * RESTORE terminal settings
  * OFFER restart or return to menu
- * DEACTIVATE seven-segment display on exit
+ * RELEASE hardware mappings on exit
  */
 void circle_runner_start(void)
 {
@@ -589,6 +591,10 @@ void circle_runner_start(void)
 
     int key;
     int queued_jumps;
+    int buttons_available;
+
+    unsigned int buttons;
+    unsigned int previous_buttons = 0U;
 
     long long deadline;
     long long remaining;
@@ -622,6 +628,19 @@ void circle_runner_start(void)
         );
     }
 
+    // Initialize physical pushbutton input.
+    buttons_available = button_input_start();
+
+    if (!buttons_available) {
+        fprintf(
+            stderr,
+            "Physical buttons unavailable; "
+            "keyboard controls remain active.\n"
+        );
+    } else {
+        previous_buttons = button_input_read();
+    }
+
     for (;;) {
 
         circle_runner_init(
@@ -633,6 +652,11 @@ void circle_runner_start(void)
         score_display_show(game.score);
 
         queued_jumps = 0;
+
+        if (buttons_available) {
+            previous_buttons = button_input_read();
+        }
+
         deadline = cr_now_ms() + CR_FRAME_MS;
 
         circle_runner_render(&game);
@@ -644,7 +668,10 @@ void circle_runner_start(void)
                 (remaining = deadline - cr_now_ms()) > 0
             ) {
 
-                key = cr_read_key((int)remaining);
+                // Poll keyboard without delaying physical button checks.
+                key = cr_read_key(
+                    remaining > 10LL ? 10 : (int)remaining
+                );
 
                 if (key == -2 || key == 'q') {
                     game.flags |= CR_FLAG_QUIT;
@@ -663,6 +690,33 @@ void circle_runner_start(void)
                         &game,
                         cr_now_ms()
                     );
+                }
+
+                // Read physical pushbuttons when hardware is available.
+                if (buttons_available) {
+
+                    buttons = button_input_read();
+
+                    // Detect buttons that have just transitioned to pressed.
+                    if ((buttons & BUTTON_KEY0) != 0U &&
+                        (previous_buttons & BUTTON_KEY0) == 0U &&
+                        queued_jumps < CR_MAX_JUMPS) {
+
+                        ++queued_jumps;
+                    }
+
+                    // KEY3 performs the same action as G.
+                    if ((buttons & BUTTON_KEY3) != 0U &&
+                        (previous_buttons & BUTTON_KEY3) == 0U) {
+
+                        circle_runner_toggle_glide(
+                            &game,
+                            cr_now_ms()
+                        );
+                    }
+
+                    // Save the complete button state for the next poll.
+                    previous_buttons = buttons;
                 }
             }
 
@@ -725,6 +779,11 @@ void circle_runner_start(void)
             ) != 0) {
             break;
         }
+    }
+
+    // Release physical button mapping.
+    if (buttons_available) {
+        button_input_stop();
     }
 
     // Clear HEX0-HEX5 and release the FPGA memory mapping.
